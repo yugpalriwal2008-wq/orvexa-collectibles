@@ -4,20 +4,50 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initializeApp, applicationDefault, getApps } from 'firebase-admin/app';
+import { initializeApp, applicationDefault, cert, getApps } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const IS_SERVERLESS = IS_VERCEL || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+
 const firebaseConfig = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8')
 );
 
+function resolveFirebaseCredential() {
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (rawJson) {
+    try {
+      const parsed = rawJson.startsWith('{')
+        ? JSON.parse(rawJson)
+        : JSON.parse(Buffer.from(rawJson, 'base64').toString('utf8'));
+      if (parsed.private_key) {
+        parsed.private_key = String(parsed.private_key).replace(/\\n/g, '\n');
+      }
+      return cert(parsed);
+    } catch (err) {
+      console.error('Invalid FIREBASE_SERVICE_ACCOUNT_JSON:', err.message);
+    }
+  }
+  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKey = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+  if (clientEmail && privateKey) {
+    return cert({
+      projectId: process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+      clientEmail,
+      privateKey,
+    });
+  }
+  return applicationDefault();
+}
+
 const adminApp = getApps().length
   ? getApps()[0]
   : initializeApp({
-      credential: applicationDefault(),
-      projectId: firebaseConfig.projectId,
+      credential: resolveFirebaseCredential(),
+      projectId: process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
     });
 
 const db = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
@@ -557,15 +587,17 @@ function createRateLimiter({ windowMs = 60_000, max = 30, message = 'Too many re
   };
 }
 
-// Periodically prune expired IP buckets so memory stays minimal
-setInterval(() => {
-  const now = Date.now();
-  for (const store of rateLimiterStores) {
-    for (const [ip, entry] of store.hits) {
-      if (now >= entry.resetAt) store.hits.delete(ip);
+// Periodically prune expired IP buckets in long-running runtimes
+if (!IS_SERVERLESS) {
+  setInterval(() => {
+    const now = Date.now();
+    for (const store of rateLimiterStores) {
+      for (const [ip, entry] of store.hits) {
+        if (now >= entry.resetAt) store.hits.delete(ip);
+      }
     }
-  }
-}, 5 * 60 * 1000).unref();
+  }, 5 * 60 * 1000).unref();
+}
 
 const limitOrders = createRateLimiter({ windowMs: 60_000, max: 10, message: 'Too many order attempts. Please wait a minute and try again.' });
 const limitRazorpay = createRateLimiter({ windowMs: 60_000, max: 15, message: 'Too many payment attempts. Please wait a minute.' });
@@ -951,8 +983,32 @@ app.get('/api/media/:id', async (req, res) => {
 const sseClients = new Set();
 let liveBroadcastTimer = null;
 let liveWatchersStarted = false;
+let catalogCache = { data: null, expiresAt: 0 };
+const CATALOG_CACHE_TTL_MS = 10_000;
+let seedPromise = null;
 
-async function buildLiveCatalogPayload() {
+function invalidateCatalogCache() {
+  catalogCache = { data: null, expiresAt: 0 };
+}
+
+function ensureSeededOnce() {
+  if (!seedPromise) {
+    seedPromise = ensureSeedData().catch((err) => {
+      seedPromise = null;
+      console.error('Seed check error:', err.message);
+    });
+  }
+  return seedPromise;
+}
+
+async function buildLiveCatalogPayload({ bypassCache = false } = {}) {
+  const now = Date.now();
+  if (!bypassCache && catalogCache.data && now < catalogCache.expiresAt) {
+    return catalogCache.data;
+  }
+
+  await ensureSeededOnce();
+
   const [settings, catSnap, prodSnap, poSnap] = await Promise.all([
     getSettings(),
     db.collection('categories').orderBy('sortOrder', 'asc').get(),
@@ -981,7 +1037,9 @@ async function buildLiveCatalogPayload() {
     codEnabled: true,
   };
 
-  return { settings, categories, products, preorders, payments, ts: Date.now() };
+  const payload = { settings, categories, products, preorders, payments, ts: Date.now() };
+  catalogCache = { data: payload, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+  return payload;
 }
 
 function sendSseEvent(res, eventName, data) {
@@ -995,13 +1053,14 @@ function sendSseEvent(res, eventName, data) {
 }
 
 function scheduleLiveBroadcast(reason = 'update') {
+  invalidateCatalogCache();
   if (sseClients.size === 0) return;
   if (liveBroadcastTimer) clearTimeout(liveBroadcastTimer);
   liveBroadcastTimer = setTimeout(async () => {
     liveBroadcastTimer = null;
     if (sseClients.size === 0) return;
     try {
-      const payload = await buildLiveCatalogPayload();
+      const payload = await buildLiveCatalogPayload({ bypassCache: true });
       payload.reason = reason;
       for (const client of Array.from(sseClients)) {
         const ok = sendSseEvent(client, 'catalog', payload);
@@ -1014,7 +1073,7 @@ function scheduleLiveBroadcast(reason = 'update') {
 }
 
 function startRealtimeWatchers() {
-  if (liveWatchersStarted) return;
+  if (IS_SERVERLESS || liveWatchersStarted) return;
   liveWatchersStarted = true;
   const watchCollections = ['products', 'preorders', 'categories'];
   for (const name of watchCollections) {
@@ -1372,12 +1431,34 @@ async function syncAllActiveShipments() {
 // Public Catalog (products, categories, preorders, settings)
 app.get('/api/catalog', async (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'no-store');
-    const payload = await buildLiveCatalogPayload();
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+    res.setHeader(
+      'Cache-Control',
+      fresh ? 'no-store' : 'public, max-age=5, s-maxage=10, stale-while-revalidate=15'
+    );
+    const payload = await buildLiveCatalogPayload({ bypassCache: fresh });
     return res.json(payload);
   } catch (err) {
     console.error('GET /api/catalog error:', err);
     return res.status(500).json({ error: 'Unable to load store catalogue.' });
+  }
+});
+
+// Vercel Cron / External Scheduler endpoint for courier shipment auto-sync
+app.get('/api/cron/sync-tracking', async (req, res) => {
+  const cronSecret = (process.env.CRON_SECRET || '').trim();
+  if (cronSecret) {
+    const auth = String(req.headers.authorization || '');
+    if (auth !== `Bearer ${cronSecret}`) {
+      return res.status(401).json({ error: 'Unauthorized cron request.' });
+    }
+  }
+  try {
+    const summary = await syncAllActiveShipments();
+    return res.json({ ok: true, ...summary, syncedAt: new Date().toISOString() });
+  } catch (err) {
+    console.error('Cron tracking sync error:', err);
+    return res.status(500).json({ error: 'Tracking sync failed.' });
   }
 });
 
@@ -2922,35 +3003,52 @@ app.put('/api/admin/settings', requireAdmin, async (req, res) => {
       updatedAt: new Date().toISOString(),
     };
     await db.collection('settings').doc('storefront').set(updates, { merge: true });
+    invalidateCatalogCache();
     return res.json({ settings: updates });
   } catch (err) {
     return res.status(500).json({ error: 'Could not save settings.' });
   }
 });
 
-// Serve built React SPA
-const distPath = path.join(__dirname, 'dist');
-app.use(express.static(distPath, { maxAge: '1h', index: false }));
-app.get('/{*splat}', (req, res) => {
-  if (req.path.startsWith('/api/')) {
-    return res.status(404).json({ error: 'API route not found.' });
+// Invalidate catalog cache after any mutating admin request
+app.use('/api/admin', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) invalidateCatalogCache();
+    });
   }
-  return res.sendFile(path.join(distPath, 'index.html'));
+  next();
 });
 
-const PORT = Number(process.env.PORT || 8080);
-const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
-
-app.listen(PORT, host, () => {
-  console.log(`ORVEXA COLLECTIBLES server listening at http://localhost:${PORT}`);
-  startRealtimeWatchers();
-  ensureSeedData()
-    .then(() => runSiteHealthAudit({ autoFix: true }))
-    .then(() => syncAllActiveShipments())
-    .catch((err) => console.error('Startup health check error:', err.message));
-  setInterval(() => {
-    syncAllActiveShipments().catch((err) =>
-      console.error('Scheduled tracking sync error:', err.message)
-    );
-  }, 15 * 60 * 1000);
+// API 404 fallback
+app.use('/api', (req, res) => {
+  return res.status(404).json({ error: 'API route not found.' });
 });
+
+// Serve built React SPA & start HTTP listener when running outside Vercel Serverless
+if (!IS_VERCEL) {
+  const distPath = path.join(__dirname, 'dist');
+  app.use(express.static(distPath, { maxAge: '1h', index: false }));
+  app.get('/{*splat}', (req, res) => {
+    return res.sendFile(path.join(distPath, 'index.html'));
+  });
+
+  const PORT = Number(process.env.PORT || 8080);
+  const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+
+  app.listen(PORT, host, () => {
+    console.log(`ORVEXA COLLECTIBLES server listening at http://localhost:${PORT}`);
+    startRealtimeWatchers();
+    ensureSeededOnce()
+      .then(() => runSiteHealthAudit({ autoFix: true }))
+      .then(() => syncAllActiveShipments())
+      .catch((err) => console.error('Startup health check error:', err.message));
+    setInterval(() => {
+      syncAllActiveShipments().catch((err) =>
+        console.error('Scheduled tracking sync error:', err.message)
+      );
+    }, 15 * 60 * 1000);
+  });
+}
+
+export default app;

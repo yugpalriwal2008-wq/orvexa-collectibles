@@ -54,59 +54,58 @@ export function StoreProvider({ children }) {
     if (data.payments) setPayments(data.payments);
   }, []);
 
-  const refreshCatalog = useCallback(async () => {
-    try {
-      setError('');
-      const res = await fetch('/api/catalog', { cache: 'no-store' });
-      if (!res.ok) throw new Error('Unable to load store catalogue.');
-      const data = await res.json();
-      applyCatalogPayload(data);
-    } catch (err) {
-      setError(err?.message || 'Catalogue failed to load.');
-    } finally {
-      setLoading(false);
-    }
-  }, [applyCatalogPayload]);
+  const refreshCatalog = useCallback(
+    async ({ fresh = false } = {}) => {
+      try {
+        setError('');
+        const url = fresh ? '/api/catalog?fresh=1' : '/api/catalog';
+        const res = await fetch(url, { cache: fresh ? 'no-store' : 'default' });
+        if (!res.ok) throw new Error('Unable to load store catalogue.');
+        const data = await res.json();
+        applyCatalogPayload(data);
+      } catch (err) {
+        setError(err?.message || 'Catalogue failed to load.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyCatalogPayload]
+  );
 
   useEffect(() => {
-    refreshCatalog();
+    refreshCatalog({ fresh: true });
   }, [refreshCatalog]);
 
-  // Real-time cross-device stock, pre-order, and maintenance sync via SSE
+  // Smart cross-device stock, pre-order, and maintenance sync (Vercel-compatible polling + focus sync)
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return undefined;
-    let es = null;
-    try {
-      es = new EventSource('/api/catalog/stream');
-      es.addEventListener('catalog', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          applyCatalogPayload(data);
-          setLoading(false);
-        } catch {
-          // ignore malformed SSE chunk
-        }
-      });
-    } catch {
-      // EventSource unsupported; fallback listeners below still sync
-    }
+    if (typeof window === 'undefined') return undefined;
 
-    const handleVisibility = () => {
+    const POLL_MS = 15000;
+    const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         refreshCatalog();
       }
+    }, POLL_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCatalog({ fresh: true });
+      }
     };
-    const handleOnline = () => refreshCatalog();
+    const handleFocus = () => refreshCatalog();
+    const handleOnline = () => refreshCatalog({ fresh: true });
 
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
     window.addEventListener('online', handleOnline);
 
     return () => {
-      if (es) es.close();
+      window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [applyCatalogPayload, refreshCatalog]);
+  }, [refreshCatalog]);
 
   return (
     <StoreContext.Provider
