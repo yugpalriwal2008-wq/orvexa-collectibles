@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Die-cast model car catalog item managed by Orvexa Collectibles admins.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 140 },
+        "slug": { "type": "string", "maxLength": 160, "pattern": "^[a-z0-9-]+$" },
+        "brand": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "maxLength": 80 },
+        "scale": { "type": "string", "maxLength": 20 },
+        "priceInr": { "type": "number" },
+        "mrpInr": { "type": "number" },
+        "stock": { "type": "integer" },
+        "description": { "type": "string", "maxLength": 3000 },
+        "specs": { "type": "object" },
+        "images": { "type": "array" },
+        "isNewArrival": { "type": "boolean" },
+        "isBestSeller": { "type": "boolean" },
+        "isSample": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "sku": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["name", "slug", "brand", "category", "priceInr", "stock", "active"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Product category shown in featured categories and shop filters.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 80 },
+        "slug": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9-]+$" },
+        "subtitle": { "type": "string", "maxLength": 160 },
+        "image": { "type": "string", "maxLength": 500 },
+        "accent": { "type": "string", "maxLength": 20 },
+        "sortOrder": { "type": "integer" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "slug", "sortOrder", "active"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer die-cast order placed across India with server-verified totals and stock decrement.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "email": { "type": "string", "maxLength": 160 },
+        "addressLine": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "pattern": "^[1-9][0-9]{5}$" },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "paymentStatus": { "type": "string", "maxLength": 40 },
+        "razorpayOrderId": { "type": "string", "maxLength": 80 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 80 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "shippingFee": { "type": "number" },
+        "codFee": { "type": "number" },
+        "total": { "type": "number" },
+        "status": { "type": "string", "maxLength": 40 },
+        "trackingNote": { "type": "string", "maxLength": 300 },
+        "trackingCode": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["orderNumber", "customerName", "phone", "pincode", "items", "subtotal", "shippingFee", "total", "status"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Editable storefront configuration including WhatsApp number, shipping charges, and announcement copy.",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "maxLength": 80 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "whatsappNumber": { "type": "string", "maxLength": 20 },
+        "supportEmail": { "type": "string", "maxLength": 160 },
+        "supportPhone": { "type": "string", "maxLength": 20 },
+        "city": { "type": "string", "maxLength": 120 },
+        "instagramHandle": { "type": "string", "maxLength": 80 },
+        "upiId": { "type": "string", "maxLength": 100 },
+        "shippingFlatFee": { "type": "number" },
+        "freeShippingThreshold": { "type": "number" },
+        "codFee": { "type": "number" },
+        "announcementText": { "type": "string", "maxLength": 200 },
+        "showDemoNotice": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["brandName", "whatsappNumber", "shippingFlatFee", "freeShippingThreshold"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin email record verified server-side against Firebase Auth ID tokens.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "maxLength": 30 },
+        "addedAt": { "type": "string" }
+      },
+      "required": ["email", "role"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Optimized product image uploaded by admins and served via /api/media/:id.",
+      "type": "object",
+      "properties": {
+        "mimeType": { "type": "string", "maxLength": 40 },
+        "dataBase64": { "type": "string", "maxLength": 1200000 },
+        "filename": { "type": "string", "maxLength": 120 },
+        "uploadedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["mimeType", "dataBase64", "uploadedBy"]
+    },
+    "ContactInquiry": {
+      "title": "ContactInquiry",
+      "description": "Customer inquiry submitted via Contact Us page.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "email": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["name", "message", "status"]
+    },
+    "PreOrder": {
+      "title": "PreOrder",
+      "description": "Upcoming die-cast car pre-order listing with ETA, advance payment, and balance due on arrival.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 140 },
+        "slug": { "type": "string", "maxLength": 160, "pattern": "^[a-z0-9-]+$" },
+        "brand": { "type": "string", "maxLength": 60 },
+        "scale": { "type": "string", "maxLength": 20 },
+        "eta": { "type": "string", "maxLength": 80 },
+        "advanceInr": { "type": "number" },
+        "balanceInr": { "type": "number" },
+        "totalPriceInr": { "type": "number" },
+        "slots": { "type": "integer" },
+        "status": { "type": "string", "maxLength": 30 },
+        "sku": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "images": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["name", "slug", "brand", "eta", "advanceInr", "balanceInr", "totalPriceInr", "slots", "status", "active"]
+    },
+    "PreOrderBooking": {
+      "title": "PreOrderBooking",
+      "description": "Customer pre-order slot reservation tracking advance paid and balance due upon arrival.",
+      "type": "object",
+      "properties": {
+        "bookingNumber": { "type": "string", "maxLength": 40 },
+        "preorderId": { "type": "string", "maxLength": 80 },
+        "preorderName": { "type": "string", "maxLength": 140 },
+        "brand": { "type": "string", "maxLength": 60 },
+        "scale": { "type": "string", "maxLength": 20 },
+        "eta": { "type": "string", "maxLength": 80 },
+        "image": { "type": "string", "maxLength": 500 },
+        "quantity": { "type": "integer" },
+        "advancePerUnit": { "type": "number" },
+        "balancePerUnit": { "type": "number" },
+        "advanceTotal": { "type": "number" },
+        "balanceTotal": { "type": "number" },
+        "totalPrice": { "type": "number" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "email": { "type": "string", "maxLength": 160 },
+        "addressLine": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "pattern": "^[1-9][0-9]{5}$" },
+        "status": { "type": "string", "maxLength": 40 },
+        "trackingCode": { "type": "string", "maxLength": 120 },
+        "trackingNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["bookingNumber", "preorderId", "preorderName", "eta", "quantity", "advanceTotal", "balanceTotal", "totalPrice", "customerName", "phone", "pincode", "status"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": "Product",
+      "description": "Die-cast products catalog (server-managed writes, public catalog served via /api/catalog)."
+    },
+    "/categories/{categoryId}": {
+      "schema": "Category",
+      "description": "Storefront categories managed by admins."
+    },
+    "/orders/{orderId}": {
+      "schema": "Order",
+      "description": "Customer orders (server-written transactions only, private to admins and verified tracker)."
+    },
+    "/settings/{settingId}": {
+      "schema": "StoreSettings",
+      "description": "Store configuration document (storefront)."
+    },
+    "/admins/{adminId}": {
+      "schema": "AdminUser",
+      "description": "Authorized admin accounts."
+    },
+    "/media/{mediaId}": {
+      "schema": "MediaAsset",
+      "description": "Admin-uploaded product images."
+    },
+    "/contactInquiries/{inquiryId}": {
+      "schema": "ContactInquiry",
+      "description": "Customer support inquiries."
+    },
+    "/preorders/{preorderId}": {
+      "schema": "PreOrder",
+      "description": "Pre-order car listings with ETA, advance payment, and balance due on arrival."
+    },
+    "/preorderBookings/{bookingId}": {
+      "schema": "PreOrderBooking",
+      "description": "Customer pre-order slot reservations (server-written transactions only)."
+    }
+  }
+}

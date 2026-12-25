@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "absolute-gecko-b4flp",
+    "production": "absolute-gecko-b4flp"
+  }
+}

@@ -1,0 +1,107 @@
+rules_version = '2';
+
+// Assumed Data Model (all collections are server-managed via Express + Firebase Admin SDK in server.js):
+// - products/{productId}: name (string<=140), slug (string<=160), brand (string<=60), category (string<=80),
+//   scale (string<=20), priceInr (number>=0), mrpInr (number>=0), stock (int>=0), description (string<=3000),
+//   specs (map), images (list<=8), isNewArrival (bool), isBestSeller (bool), isSample (bool), active (bool),
+//   sku (string<=60), createdAt (string), updatedAt (string).
+// - categories/{categoryId}: name (string<=80), slug (string<=100), subtitle (string<=160),
+//   image (string<=500), accent (string<=20), sortOrder (int), active (bool), createdAt (string).
+// - orders/{orderId}: orderNumber (string<=40), customerName (string<=120), phone (string<=20),
+//   email (string<=160), addressLine (string<=300), city (string<=80), state (string<=80),
+//   pincode (string matching ^[1-9][0-9]{5}$), paymentMethod (string), paymentStatus (string),
+//   razorpayOrderId (string), razorpayPaymentId (string), items (list), subtotal/shippingFee/codFee/total (number),
+//   status (string), trackingNote (string<=300), trackingCode (string<=120), createdAt/updatedAt (string).
+// - settings/{settingId}: storefront config (brandName, tagline, whatsappNumber, supportEmail, supportPhone,
+//   city, instagramHandle, upiId, shippingFlatFee, freeShippingThreshold, codFee, announcementText,
+//   showDemoNotice, updatedAt).
+// - admins/{adminId}: email (string<=160), role (string<=30), addedAt (string).
+// - media/{mediaId}: mimeType (string<=40), dataBase64 (string<=1200000), filename (string<=120),
+//   uploadedBy (string<=160), createdAt (string).
+// - contactInquiries/{inquiryId}: name (string<=120), phone (string<=20), email (string<=160),
+//   subject (string<=160), message (string<=2000), status (string<=30), createdAt (string).
+// - preorders/{preorderId}: name (string<=140), slug (string<=160), brand (string<=60), scale (string<=20),
+//   eta (string<=80), advanceInr (number>=0), balanceInr (number>=0), totalPriceInr (number>=0),
+//   slots (int>=0), status (string<=30), sku (string<=60), description (string<=3000),
+//   images (list<=8), active (bool), createdAt (string), updatedAt (string).
+// - preorderBookings/{bookingId}: bookingNumber (string<=40), preorderId (string<=80), preorderName (string<=140),
+//   brand (string<=60), scale (string<=20), eta (string<=80), image (string<=500), quantity (int>=1),
+//   advancePerUnit/balancePerUnit/advanceTotal/balanceTotal/totalPrice (number>=0), customerName (string<=120),
+//   phone (string<=20), email (string<=160), addressLine (string<=300), city/state (string<=80),
+//   pincode (string matching ^[1-9][0-9]{5}$), status (string<=40), trackingCode (string<=120),
+//   trackingNote (string<=300), createdAt/updatedAt (string).
+//
+// Access Matrix (Browser Client SDK — all mutations & public catalog/order/pre-order flows execute via server.js Admin SDK):
+// - products/{productId}         -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - categories/{categoryId}      -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - orders/{orderId}             -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - settings/{settingId}         -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - admins/{adminId}             -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - media/{mediaId}              -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - contactInquiries/{inquiryId} -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - preorders/{preorderId}       -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - preorderBookings/{bookingId} -> read: isAdmin(); write: denied (server-only via firebase-admin)
+// - all other paths              -> denied
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.get('email', '') == 'yugpalriwal2008@gmail.com'
+        && request.auth.token.get('email_verified', false) == true;
+    }
+
+    match /products/{productId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /categories/{categoryId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /orders/{orderId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /media/{mediaId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /contactInquiries/{inquiryId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /preorders/{preorderId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /preorderBookings/{bookingId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
