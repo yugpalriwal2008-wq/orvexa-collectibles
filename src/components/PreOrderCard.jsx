@@ -93,7 +93,7 @@ export default function PreOrderCard({ preorder }) {
             Total: <strong className="mono" style={{ color: 'var(--ink-primary)' }}>{formatINR(total)}</strong>
           </span>
           <span className={`stock-dot ${isClosed ? 'out' : slots <= 2 ? 'low' : ''}`}>
-            {isClosed ? 'Slots full' : `${slots} slot${slots === 1 ? '' : 's'} left`}
+            {isClosed ? 'Out of stock' : slots === 1 ? '1 in stock' : `${slots} pcs in stock`}
           </span>
         </div>
 
@@ -101,7 +101,7 @@ export default function PreOrderCard({ preorder }) {
           to={`/pre-order/${preorder.slug}`}
           className={`btn ${isClosed ? 'btn-outline' : 'btn-primary'} btn-sm btn-full`}
         >
-          {isClosed ? 'View Details' : 'Reserve Slot'}
+          {isClosed ? 'View Details' : 'BOOK YOURS'}
           <ArrowRight size={14} />
         </Link>
       </div>

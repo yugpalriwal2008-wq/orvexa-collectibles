@@ -41,11 +41,16 @@ const DEFAULT_SETTINGS = {
   city: 'Mumbai, Maharashtra, India',
   instagramHandle: '@orvexacollectibles',
   upiId: 'orvexacollectibles@upi',
+  upiQrImage: '/images/upi-qr-9054916996.jpg',
   shippingFlatFee: 99,
-  freeShippingThreshold: 1999,
+  freeShippingThreshold: 4999,
   codFee: 49,
-  announcementText: 'Free protective-box shipping across India on orders above ₹1,999',
+  announcementText: 'Free protective-box shipping across India on orders above ₹4,999',
   showDemoNotice: true,
+  maintenanceMode: false,
+  ordersClosed: false,
+  maintenanceMessage:
+    "We're updating our showroom and curating new die-cast arrivals. Orders and pre-orders are temporarily paused and will reopen shortly.",
   updatedAt: new Date().toISOString(),
 };
 
@@ -371,7 +376,7 @@ function generateOrderNumber() {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
-  const rand = crypto.randomBytes(2).toString('hex').toUpperCase();
+  const rand = crypto.randomBytes(4).toString('hex').toUpperCase();
   return `ORX-${y}${m}${d}-${rand}`;
 }
 
@@ -381,6 +386,16 @@ async function ensureSeedData() {
     const settingsSnap = await settingsRef.get();
     if (!settingsSnap.exists) {
       await settingsRef.set(DEFAULT_SETTINGS);
+    } else {
+      const curSettings = settingsSnap.data() || {};
+      if (!curSettings.shippingThresholdMigrated4999) {
+        const migrate = { shippingThresholdMigrated4999: true };
+        if (Number(curSettings.freeShippingThreshold) === 1999) {
+          migrate.freeShippingThreshold = 4999;
+          migrate.updatedAt = new Date().toISOString();
+        }
+        await settingsRef.set(migrate, { merge: true });
+      }
     }
 
     const adminRef = db.collection('admins').doc(BOOTSTRAP_ADMIN_EMAIL);
@@ -453,8 +468,10 @@ async function ensureSeedData() {
 
 async function getSettings() {
   const snap = await db.collection('settings').doc('storefront').get();
-  if (!snap.exists) return DEFAULT_SETTINGS;
-  return { ...DEFAULT_SETTINGS, ...snap.data() };
+  const base = snap.exists ? { ...DEFAULT_SETTINGS, ...snap.data() } : { ...DEFAULT_SETTINGS };
+  if (process.env.MAINTENANCE_MODE === 'true') base.maintenanceMode = true;
+  if (process.env.ORDERS_CLOSED === 'true') base.ordersClosed = true;
+  return base;
 }
 
 async function isAuthorizedAdmin(decodedToken) {
@@ -494,15 +511,70 @@ async function requireAdmin(req, res, next) {
 }
 
 const app = express();
-app.use(compression());
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.path === '/api/catalog/stream') return false;
+      return compression.filter(req, res);
+    },
+  })
+);
 app.use(express.json({ limit: '4mb' }));
+
+// Trust Cloud Run reverse proxy so req.ip reflects the real client IP for rate limiting
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
 
 // Security headers
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
+
+// Lightweight in-memory sliding-window per-IP rate limiter (zero extra deps)
+const rateLimiterStores = [];
+function createRateLimiter({ windowMs = 60_000, max = 30, message = 'Too many requests. Please try again in a minute.' }) {
+  const hits = new Map();
+  rateLimiterStores.push({ hits, windowMs });
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const entry = hits.get(ip);
+    if (!entry || now >= entry.resetAt) {
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      const retrySec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retrySec));
+      return res.status(429).json({ error: message });
+    }
+    return next();
+  };
+}
+
+// Periodically prune expired IP buckets so memory stays minimal
+setInterval(() => {
+  const now = Date.now();
+  for (const store of rateLimiterStores) {
+    for (const [ip, entry] of store.hits) {
+      if (now >= entry.resetAt) store.hits.delete(ip);
+    }
+  }
+}, 5 * 60 * 1000).unref();
+
+const limitOrders = createRateLimiter({ windowMs: 60_000, max: 10, message: 'Too many order attempts. Please wait a minute and try again.' });
+const limitRazorpay = createRateLimiter({ windowMs: 60_000, max: 15, message: 'Too many payment attempts. Please wait a minute.' });
+const limitTrack = createRateLimiter({ windowMs: 60_000, max: 30, message: 'Too many tracking checks. Please wait a minute.' });
+const limitPaymentStatus = createRateLimiter({ windowMs: 60_000, max: 45, message: 'Too many status checks. Please wait a moment.' });
+const limitUtr = createRateLimiter({ windowMs: 60_000, max: 12, message: 'Too many UTR submissions. Please wait a minute.' });
+const limitProofUpload = createRateLimiter({ windowMs: 60_000, max: 8, message: 'Too many screenshot uploads. Please wait a minute.' });
+const limitPreOrderBook = createRateLimiter({ windowMs: 60_000, max: 10, message: 'Too many booking attempts. Please wait a minute.' });
+const limitInquiries = createRateLimiter({ windowMs: 60_000, max: 8, message: 'Too many enquiries submitted. Please wait a minute.' });
 
 // Health (basic liveness)
 app.get('/api/health', (req, res) => {
@@ -807,7 +879,7 @@ async function runSiteHealthAudit({ autoFix = false } = {}) {
 app.get('/api/health/check', async (req, res) => {
   const t0 = Date.now();
   try {
-    await db.collection('settings').doc('storefront').get();
+    const s = await getSettings();
     const latencyMs = Date.now() - t0;
 
     // Trigger background throttled auto-heal at most once every 5 minutes
@@ -820,7 +892,9 @@ app.get('/api/health/check', async (req, res) => {
 
     return res.status(200).json({
       ok: true,
-      status: 'healthy',
+      status: s.maintenanceMode ? 'maintenance' : 'healthy',
+      maintenanceMode: Boolean(s.maintenanceMode),
+      ordersClosed: Boolean(s.ordersClosed),
       db: 'ok',
       latencyMs,
       checkedAt: new Date().toISOString(),
@@ -861,7 +935,9 @@ app.get('/api/media/:id', async (req, res) => {
     if (!id) return res.status(400).send('Invalid media id');
     const doc = await db.collection('media').doc(id).get();
     if (!doc.exists) return res.status(404).send('Not found');
-    const { mimeType, dataBase64 } = doc.data();
+    const docData = doc.data();
+    if (docData.isPaymentProof) return res.status(403).send('Forbidden');
+    const { mimeType, dataBase64 } = docData;
     const buf = Buffer.from(dataBase64, 'base64');
     res.setHeader('Content-Type', mimeType || 'image/jpeg');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -871,36 +947,472 @@ app.get('/api/media/:id', async (req, res) => {
   }
 });
 
-// Public Catalog (products, categories, settings)
+// ==================== REAL-TIME LIVE CATALOG STREAM (SSE) ====================
+const sseClients = new Set();
+let liveBroadcastTimer = null;
+let liveWatchersStarted = false;
+
+async function buildLiveCatalogPayload() {
+  const [settings, catSnap, prodSnap, poSnap] = await Promise.all([
+    getSettings(),
+    db.collection('categories').orderBy('sortOrder', 'asc').get(),
+    db.collection('products').get(),
+    db.collection('preorders').get(),
+  ]);
+
+  const categories = catSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((c) => c.active !== false);
+
+  const products = prodSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((p) => p.active !== false)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  const preorders = poSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((p) => p.active !== false)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  const payments = {
+    razorpayEnabled: Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET),
+    razorpayKeyId: RAZORPAY_KEY_ID ? RAZORPAY_KEY_ID : null,
+    upiEnabled: Boolean(settings.upiId),
+    codEnabled: true,
+  };
+
+  return { settings, categories, products, preorders, payments, ts: Date.now() };
+}
+
+function sendSseEvent(res, eventName, data) {
+  try {
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (typeof res.flush === 'function') res.flush();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleLiveBroadcast(reason = 'update') {
+  if (sseClients.size === 0) return;
+  if (liveBroadcastTimer) clearTimeout(liveBroadcastTimer);
+  liveBroadcastTimer = setTimeout(async () => {
+    liveBroadcastTimer = null;
+    if (sseClients.size === 0) return;
+    try {
+      const payload = await buildLiveCatalogPayload();
+      payload.reason = reason;
+      for (const client of Array.from(sseClients)) {
+        const ok = sendSseEvent(client, 'catalog', payload);
+        if (!ok) sseClients.delete(client);
+      }
+    } catch (err) {
+      console.error('SSE live broadcast error:', err.message);
+    }
+  }, 60);
+}
+
+function startRealtimeWatchers() {
+  if (liveWatchersStarted) return;
+  liveWatchersStarted = true;
+  const watchCollections = ['products', 'preorders', 'categories'];
+  for (const name of watchCollections) {
+    let initialized = false;
+    db.collection(name).onSnapshot(
+      () => {
+        if (!initialized) {
+          initialized = true;
+          return;
+        }
+        scheduleLiveBroadcast(`${name}-snapshot`);
+      },
+      (err) => {
+        console.error(`Firestore watcher error (${name}):`, err.message);
+      }
+    );
+  }
+  let settingsInitialized = false;
+  db.collection('settings')
+    .doc('storefront')
+    .onSnapshot(
+      () => {
+        if (!settingsInitialized) {
+          settingsInitialized = true;
+          return;
+        }
+        scheduleLiveBroadcast('settings-snapshot');
+      },
+      (err) => {
+        console.error('Firestore watcher error (settings):', err.message);
+      }
+    );
+}
+
+// ==================== COURIER AUTO-TRACKING ENGINE ====================
+const COURIER_REGISTRY = {
+  auto: { label: 'Auto-Detect', url: (awb) => '' },
+  shiprocket: { label: 'Shiprocket', url: (awb) => `https://shiprocket.co/tracking/${encodeURIComponent(awb)}` },
+  delhivery: { label: 'Delhivery', url: (awb) => `https://www.delhivery.com/track/package/${encodeURIComponent(awb)}` },
+  bluedart: { label: 'BlueDart', url: (awb) => `https://www.bluedart.com/tracking?trackFor=0&trackNo=${encodeURIComponent(awb)}` },
+  dtdc: { label: 'DTDC', url: (awb) => `https://www.dtdc.in/tracking/shipment-tracking.asp?strCnno=${encodeURIComponent(awb)}` },
+  indiapost: { label: 'India Post', url: (awb) => `https://www.indiapost.gov.in/_layouts/15/dop.portal.tracking/trackconsignment.aspx` },
+  ekart: { label: 'Ekart', url: (awb) => `https://ekartlogistics.com/shipmenttrack/${encodeURIComponent(awb)}` },
+  xpressbees: { label: 'XpressBees', url: (awb) => `https://www.xpressbees.com/shipment/tracking?awbNo=${encodeURIComponent(awb)}` },
+  ecomexpress: { label: 'Ecom Express', url: (awb) => `https://ecomexpress.in/tracking/?awb_field=${encodeURIComponent(awb)}` },
+  shadowfax: { label: 'Shadowfax', url: (awb) => `https://tracker.shadowfax.in/#/track/${encodeURIComponent(awb)}` },
+  other: { label: 'Other Courier', url: () => '' },
+};
+
+const SHIPMENT_STAGE_ORDER = {
+  packed: 1,
+  picked_up: 2,
+  in_transit: 3,
+  shipped: 3,
+  dispatched: 3,
+  delivered: 4,
+};
+
+function getCourierLabel(courierKey) {
+  const k = String(courierKey || 'auto').toLowerCase();
+  return COURIER_REGISTRY[k]?.label || 'Courier';
+}
+
+function getCourierTrackingUrl(courierKey, trackingCode) {
+  const awb = String(trackingCode || '').trim();
+  if (!awb) return '';
+  const k = String(courierKey || 'auto').toLowerCase();
+  const fn = COURIER_REGISTRY[k]?.url;
+  return fn ? fn(awb) : '';
+}
+
+function mapCourierEventToStage(rawText) {
+  const t = String(rawText || '').toLowerCase();
+  if (!t) return null;
+  if (/(^|\b)(delivered|dlvd|shipment delivered|delivery completed)(\b|$)/.test(t)) {
+    return 'delivered';
+  }
+  if (
+    /out for delivery|in transit|in-transit|dispatched|reached|arrived at|departed|hub|bagged|connected|linehaul|shipped|pending delivery|at destination/.test(t)
+  ) {
+    return 'in_transit';
+  }
+  if (
+    /picked up|picked-up|pickup done|pickup completed|shipment collected|collected from|received at origin|pickup scan|pickup scheduled/.test(t)
+  ) {
+    return 'picked_up';
+  }
+  if (/manifest|label|packed|processing|ready to ship|order created|booked|soft data|awb assigned|new/.test(t)) {
+    return 'packed';
+  }
+  return null;
+}
+
+const AFTERSHIP_SLUG_MAP = {
+  delhivery: 'delhivery',
+  bluedart: 'bluedart',
+  dtdc: 'dtdc',
+  indiapost: 'india-post',
+  ekart: 'ekart',
+  xpressbees: 'xpressbees',
+  ecomexpress: 'ecom-express',
+  shadowfax: 'shadowfax',
+};
+
+let cachedShiprocketToken = null;
+let cachedShiprocketExpiry = 0;
+
+function getActiveTrackingProvider() {
+  if (process.env.SHIPROCKET_TOKEN || (process.env.SHIPROCKET_EMAIL && process.env.SHIPROCKET_PASSWORD)) {
+    return { configured: true, provider: 'shiprocket', label: 'Shiprocket Live API' };
+  }
+  if (process.env.DELHIVERY_API_TOKEN) {
+    return { configured: true, provider: 'delhivery', label: 'Delhivery Live API' };
+  }
+  if (process.env.AFTERSHIP_API_KEY) {
+    return { configured: true, provider: 'aftership', label: 'AfterShip Live API' };
+  }
+  return { configured: false, provider: null, label: 'No live courier API key connected' };
+}
+
+async function getShiprocketToken() {
+  if (process.env.SHIPROCKET_TOKEN) return process.env.SHIPROCKET_TOKEN;
+  if (cachedShiprocketToken && Date.now() < cachedShiprocketExpiry) return cachedShiprocketToken;
+  const email = process.env.SHIPROCKET_EMAIL;
+  const password = process.env.SHIPROCKET_PASSWORD;
+  if (!email || !password) return null;
+  const res = await fetch('https://apiv2.shiprocket.in/v1/external/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return null;
+  const json = await res.json();
+  if (!json?.token) return null;
+  cachedShiprocketToken = json.token;
+  cachedShiprocketExpiry = Date.now() + 8 * 24 * 60 * 60 * 1000;
+  return cachedShiprocketToken;
+}
+
+async function fetchLiveTrackingForAwb({ courier, trackingCode }) {
+  const awb = String(trackingCode || '').trim();
+  if (!awb) return { ok: false, reason: 'missing_awb' };
+  const active = getActiveTrackingProvider();
+  if (!active.configured) return { ok: false, reason: 'no_provider' };
+
+  try {
+    if (active.provider === 'shiprocket') {
+      const token = await getShiprocketToken();
+      if (!token) return { ok: false, reason: 'auth_failed' };
+      const res = await fetch(
+        `https://apiv2.shiprocket.in/v1/external/courier/track/awb/${encodeURIComponent(awb)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (!res.ok) return { ok: false, reason: `http_${res.status}` };
+      const json = await res.json();
+      const td = json?.tracking_data;
+      const shipTrack = td?.shipment_track?.[0] || {};
+      const activities = Array.isArray(td?.shipment_track_activities)
+        ? td.shipment_track_activities
+        : [];
+      const events = activities.slice(0, 8).map((ev) => ({
+        stage: mapCourierEventToStage(ev.activity || ev['sr-status-label'] || '') || 'in_transit',
+        statusText: String(ev.activity || ev['sr-status-label'] || '').slice(0, 180),
+        location: String(ev.location || '').slice(0, 120),
+        time: ev.date || '',
+      }));
+      const rawStatus =
+        shipTrack.current_status || activities[0]?.activity || td?.shipment_status || '';
+      const stage = mapCourierEventToStage(rawStatus) || events[0]?.stage || null;
+      return {
+        ok: true,
+        provider: 'shiprocket',
+        stage,
+        statusText: String(rawStatus || '').slice(0, 200),
+        location: String(events[0]?.location || '').slice(0, 120),
+        events,
+        trackingUrl: td?.track_url || getCourierTrackingUrl(courier, awb),
+      };
+    }
+
+    if (active.provider === 'delhivery') {
+      const res = await fetch(
+        `https://track.delhivery.com/api/v1/packages/json/?waybill=${encodeURIComponent(awb)}`,
+        {
+          headers: { Authorization: `Token ${process.env.DELHIVERY_API_TOKEN}` },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (!res.ok) return { ok: false, reason: `http_${res.status}` };
+      const json = await res.json();
+      const ship = json?.ShipmentData?.[0]?.Shipment;
+      if (!ship) return { ok: false, reason: 'not_found' };
+      const scans = Array.isArray(ship.Scans) ? ship.Scans : [];
+      const events = scans
+        .slice()
+        .reverse()
+        .slice(0, 8)
+        .map((s) => {
+          const d = s.ScanDetail || {};
+          const text = [d.Scan, d.Instructions].filter(Boolean).join(' — ');
+          return {
+            stage: mapCourierEventToStage(text) || 'in_transit',
+            statusText: String(text || '').slice(0, 180),
+            location: String(d.ScannedLocation || '').slice(0, 120),
+            time: d.ScanDateTime || '',
+          };
+        });
+      const rawStatus = [ship.Status?.Status, ship.Status?.Instructions].filter(Boolean).join(' — ');
+      const stage = mapCourierEventToStage(rawStatus) || events[0]?.stage || null;
+      return {
+        ok: true,
+        provider: 'delhivery',
+        stage,
+        statusText: String(rawStatus || '').slice(0, 200),
+        location: String(ship.Status?.StatusLocation || '').slice(0, 120),
+        events,
+        trackingUrl: getCourierTrackingUrl('delhivery', awb),
+      };
+    }
+
+    if (active.provider === 'aftership') {
+      const slug = AFTERSHIP_SLUG_MAP[String(courier || '').toLowerCase()] || '';
+      const url = slug
+        ? `https://api.aftership.com/v4/trackings/${slug}/${encodeURIComponent(awb)}`
+        : `https://api.aftership.com/v4/trackings?tracking_numbers=${encodeURIComponent(awb)}`;
+      const res = await fetch(url, {
+        headers: {
+          'aftership-api-key': process.env.AFTERSHIP_API_KEY,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) return { ok: false, reason: `http_${res.status}` };
+      const json = await res.json();
+      const trk = json?.data?.tracking || json?.data?.trackings?.[0];
+      if (!trk) return { ok: false, reason: 'not_found' };
+      const checkpoints = Array.isArray(trk.checkpoints) ? trk.checkpoints : [];
+      const events = checkpoints
+        .slice()
+        .reverse()
+        .slice(0, 8)
+        .map((c) => ({
+          stage: mapCourierEventToStage(c.tag || c.message || '') || 'in_transit',
+          statusText: String(c.message || c.tag || '').slice(0, 180),
+          location: String(c.location || c.city || '').slice(0, 120),
+          time: c.checkpoint_time || '',
+        }));
+      const rawStatus = trk.subtag_message || trk.tag || '';
+      const stage = mapCourierEventToStage(rawStatus) || events[0]?.stage || null;
+      return {
+        ok: true,
+        provider: 'aftership',
+        stage,
+        statusText: String(rawStatus || '').slice(0, 200),
+        location: String(events[0]?.location || '').slice(0, 120),
+        events,
+        trackingUrl: trk.courier_tracking_link || getCourierTrackingUrl(courier, awb),
+      };
+    }
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'network_error' };
+  }
+  return { ok: false, reason: 'unsupported' };
+}
+
+const STAGE_DEFAULT_NOTES = {
+  packed: 'Your order is processing and being prepared for courier pickup.',
+  picked_up: 'Picked up by the courier partner from Orvexa Collectibles.',
+  in_transit: 'Shipment is in transit to your delivery address.',
+  delivered: 'Delivered safely. Thank you for collecting with Orvexa Collectibles!',
+};
+
+async function syncSingleShipmentDoc(collectionName, docId, data) {
+  const trackingCode = String(data?.trackingCode || '').trim();
+  if (!trackingCode || data?.status === 'cancelled' || data?.status === 'delivered') {
+    return { checked: false, updated: false };
+  }
+  const result = await fetchLiveTrackingForAwb({
+    courier: data.courier || 'auto',
+    trackingCode,
+  });
+  if (!result.ok) return { checked: true, updated: false, reason: result.reason };
+
+  const now = new Date().toISOString();
+  const curRank = SHIPMENT_STAGE_ORDER[data.status] || 0;
+  const nextStage = result.stage;
+  const nextRank = nextStage ? SHIPMENT_STAGE_ORDER[nextStage] || 0 : 0;
+
+  const updates = {
+    lastTrackedAt: now,
+    autoTrackProvider: result.provider,
+    trackingEvents: result.events || [],
+    updatedAt: now,
+  };
+  if (result.trackingUrl) updates.trackingUrl = result.trackingUrl;
+
+  let statusChanged = false;
+  if (nextStage && nextRank >= curRank && nextStage !== data.status) {
+    updates.status = nextStage;
+    updates.trackingStage = nextStage;
+    updates.trackingNote = result.statusText
+      ? `${result.statusText}${result.location ? ` (${result.location})` : ''}`
+      : STAGE_DEFAULT_NOTES[nextStage];
+    if (collectionName === 'orders' && nextStage === 'delivered' && data.paymentMethod === 'cod') {
+      updates.paymentStatus = 'paid';
+    }
+    statusChanged = true;
+  } else if (result.statusText) {
+    updates.trackingNote = `${result.statusText}${result.location ? ` (${result.location})` : ''}`;
+  }
+
+  await db.collection(collectionName).doc(docId).update(updates);
+  return { checked: true, updated: statusChanged, stage: updates.status || data.status };
+}
+
+let trackingSyncRunning = false;
+async function syncAllActiveShipments() {
+  const provider = getActiveTrackingProvider();
+  if (!provider.configured) {
+    return { checked: 0, updated: 0, providerConfigured: false, providerLabel: provider.label };
+  }
+  if (trackingSyncRunning) {
+    return { checked: 0, updated: 0, providerConfigured: true, providerLabel: provider.label, skipped: true };
+  }
+  trackingSyncRunning = true;
+  let checked = 0;
+  let updated = 0;
+  try {
+    const [orderSnap, poSnap] = await Promise.all([
+      db.collection('orders').get(),
+      db.collection('preorderBookings').get(),
+    ]);
+    for (const doc of orderSnap.docs) {
+      const r = await syncSingleShipmentDoc('orders', doc.id, doc.data());
+      if (r.checked) checked++;
+      if (r.updated) updated++;
+    }
+    for (const doc of poSnap.docs) {
+      const r = await syncSingleShipmentDoc('preorderBookings', doc.id, doc.data());
+      if (r.checked) checked++;
+      if (r.updated) updated++;
+    }
+  } catch (err) {
+    console.error('Auto-tracking sync error:', err.message);
+  } finally {
+    trackingSyncRunning = false;
+  }
+  return { checked, updated, providerConfigured: true, providerLabel: provider.label };
+}
+
+// Public Catalog (products, categories, preorders, settings)
 app.get('/api/catalog', async (req, res) => {
   try {
-    const [settings, catSnap, prodSnap] = await Promise.all([
-      getSettings(),
-      db.collection('categories').orderBy('sortOrder', 'asc').get(),
-      db.collection('products').get(),
-    ]);
-
-    const categories = catSnap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .filter((c) => c.active !== false);
-
-    const products = prodSnap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .filter((p) => p.active !== false)
-      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-
-    const payments = {
-      razorpayEnabled: Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET),
-      razorpayKeyId: RAZORPAY_KEY_ID ? RAZORPAY_KEY_ID : null,
-      upiEnabled: Boolean(settings.upiId),
-      codEnabled: true,
-    };
-
-    return res.json({ settings, categories, products, payments });
+    res.setHeader('Cache-Control', 'no-store');
+    const payload = await buildLiveCatalogPayload();
+    return res.json(payload);
   } catch (err) {
     console.error('GET /api/catalog error:', err);
     return res.status(500).json({ error: 'Unable to load store catalogue.' });
   }
+});
+
+// Public Real-Time Catalog SSE Stream (instant stock, pre-order & settings sync)
+app.get('/api/catalog/stream', async (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  sseClients.add(res);
+  res.write(': connected\n\n');
+
+  try {
+    const payload = await buildLiveCatalogPayload();
+    payload.reason = 'initial';
+    sendSseEvent(res, 'catalog', payload);
+  } catch (err) {
+    console.error('SSE initial snapshot error:', err.message);
+  }
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeat);
+      sseClients.delete(res);
+    }
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    sseClients.delete(res);
+  });
 });
 
 // Public Product Detail
@@ -932,8 +1444,18 @@ app.get('/api/products/:slugOrId', async (req, res) => {
 });
 
 // Public Order Placement (atomic Firestore transaction + server-side price calculation)
-app.post('/api/orders', async (req, res) => {
+app.post('/api/orders', limitOrders, async (req, res) => {
   try {
+    const settings = await getSettings();
+    if (settings.maintenanceMode || settings.ordersClosed) {
+      return res.status(503).json({
+        error:
+          settings.maintenanceMessage ||
+          'ORVEXA COLLECTIBLES is temporarily under maintenance. Orders are closed for now and will reopen shortly.',
+        maintenance: true,
+      });
+    }
+
     const body = req.body || {};
     const customerName = String(body.customerName || '').trim().slice(0, 120);
     const phone = cleanPhone(body.phone);
@@ -970,14 +1492,18 @@ app.post('/api/orders', async (req, res) => {
     const qtyMap = new Map();
     for (const entry of rawItems) {
       const id = String(entry?.productId || '').trim();
-      const qty = Math.floor(Number(entry?.quantity || 0));
-      if (!id || qty < 1 || qty > 25) {
+      const rawQty = Number(entry?.quantity ?? 0);
+      const qty = Number.isInteger(rawQty) ? rawQty : NaN;
+      if (!id || !Number.isInteger(qty) || qty < 1 || qty > 25) {
         return res.status(400).json({ error: 'Invalid item quantity.' });
       }
-      qtyMap.set(id, (qtyMap.get(id) || 0) + qty);
+      const nextSum = (qtyMap.get(id) || 0) + qty;
+      if (nextSum > 25) {
+        return res.status(400).json({ error: 'Maximum 25 units per model per order.' });
+      }
+      qtyMap.set(id, nextSum);
     }
 
-    const settings = await getSettings();
     const orderNumber = generateOrderNumber();
     const now = new Date().toISOString();
 
@@ -999,7 +1525,12 @@ app.post('/api/orders', async (req, res) => {
         .createHmac('sha256', RAZORPAY_KEY_SECRET)
         .update(`${razorpayOrderId}|${razorpayPaymentId}`)
         .digest('hex');
-      if (!razorpayOrderId || !razorpayPaymentId || expected !== signature) {
+      const expectedBuf = Buffer.from(expected, 'utf8');
+      const sigBuf = Buffer.from(signature, 'utf8');
+      const sigValid =
+        expectedBuf.length === sigBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, sigBuf);
+      if (!razorpayOrderId || !razorpayPaymentId || !sigValid) {
         return res.status(400).json({ error: 'Payment verification failed. No order was placed.' });
       }
       paymentStatus = 'paid';
@@ -1050,7 +1581,7 @@ app.post('/api/orders', async (req, res) => {
       }
 
       const shippingFee =
-        subtotal >= Number(settings.freeShippingThreshold || 1999)
+        subtotal >= Number(settings.freeShippingThreshold || 4999)
           ? 0
           : Number(settings.shippingFlatFee || 99);
       const codFee = paymentMethod === 'cod' ? Number(settings.codFee || 0) : 0;
@@ -1086,22 +1617,36 @@ app.post('/api/orders', async (req, res) => {
         updatedAt: now,
       };
 
-      tx.set(orderDocRef, orderData);
+      tx.create(orderDocRef, orderData);
       return orderData;
     });
 
+    scheduleLiveBroadcast('order-placed');
     return res.status(201).json({ order: savedOrder });
   } catch (err) {
     const msg = err?.message || 'Unable to place order.';
     const isClientError =
       msg.includes('stock') || msg.includes('available') || msg.includes('Invalid');
-    return res.status(isClientError ? 400 : 500).json({ error: msg });
+    if (isClientError) {
+      return res.status(400).json({ error: msg });
+    }
+    console.error('POST /api/orders error:', err);
+    return res.status(500).json({ error: 'Unable to place order right now. Please try again.' });
   }
 });
 
 // Razorpay order creation (active only when RAZORPAY_KEY_ID & SECRET are configured)
-app.post('/api/payments/razorpay/create-order', async (req, res) => {
+app.post('/api/payments/razorpay/create-order', limitRazorpay, async (req, res) => {
   try {
+    const settings = await getSettings();
+    if (settings.maintenanceMode || settings.ordersClosed) {
+      return res.status(503).json({
+        error:
+          settings.maintenanceMessage ||
+          'ORVEXA COLLECTIBLES is temporarily under maintenance. Orders are closed for now.',
+        maintenance: true,
+      });
+    }
     if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET) {
       return res.status(503).json({
         error: 'Razorpay keys are not configured yet on this deployment.',
@@ -1110,7 +1655,6 @@ app.post('/api/payments/razorpay/create-order', async (req, res) => {
     const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
     if (!rawItems.length) return res.status(400).json({ error: 'Cart is empty.' });
 
-    const settings = await getSettings();
     let subtotal = 0;
     for (const item of rawItems) {
       const id = String(item?.productId || '');
@@ -1126,7 +1670,7 @@ app.post('/api/payments/razorpay/create-order', async (req, res) => {
       subtotal += Number(snap.data().priceInr || 0) * qty;
     }
     const shippingFee =
-      subtotal >= Number(settings.freeShippingThreshold || 1999)
+      subtotal >= Number(settings.freeShippingThreshold || 4999)
         ? 0
         : Number(settings.shippingFlatFee || 99);
     const amountPaise = Math.round((subtotal + shippingFee) * 100);
@@ -1155,7 +1699,7 @@ app.post('/api/payments/razorpay/create-order', async (req, res) => {
 });
 
 // Public Order & Pre-Order Tracker (requires both ID + matching Phone)
-app.get('/api/orders/track', async (req, res) => {
+app.get('/api/orders/track', limitTrack, async (req, res) => {
   try {
     const orderNumber = String(req.query.orderNumber || '').trim().toUpperCase();
     const phone = cleanPhone(req.query.phone);
@@ -1192,6 +1736,12 @@ app.get('/api/orders/track', async (req, res) => {
           state: d.state,
           pincode: d.pincode,
           trackingCode: d.trackingCode || '',
+          courier: d.courier || '',
+          courierLabel: d.courier ? getCourierLabel(d.courier) : '',
+          trackingUrl: d.trackingUrl || getCourierTrackingUrl(d.courier, d.trackingCode),
+          trackingStage: d.trackingStage || '',
+          lastTrackedAt: d.lastTrackedAt || '',
+          trackingEvents: Array.isArray(d.trackingEvents) ? d.trackingEvents : [],
           trackingNote: d.trackingNote || '',
           createdAt: d.createdAt,
           updatedAt: d.updatedAt,
@@ -1224,6 +1774,12 @@ app.get('/api/orders/track', async (req, res) => {
         state: data.state,
         pincode: data.pincode,
         trackingCode: data.trackingCode || '',
+        courier: data.courier || '',
+        courierLabel: data.courier ? getCourierLabel(data.courier) : '',
+        trackingUrl: data.trackingUrl || getCourierTrackingUrl(data.courier, data.trackingCode),
+        trackingStage: data.trackingStage || '',
+        lastTrackedAt: data.lastTrackedAt || '',
+        trackingEvents: Array.isArray(data.trackingEvents) ? data.trackingEvents : [],
         trackingNote: data.trackingNote || '',
         createdAt: data.createdAt,
         updatedAt: data.updatedAt,
@@ -1231,6 +1787,254 @@ app.get('/api/orders/track', async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ error: 'Unable to track order right now.' });
+  }
+});
+
+// Public UPI UTR / Transaction Reference Submission (requires matching Order/Booking ID + Phone)
+app.post('/api/orders/submit-utr', limitUtr, async (req, res) => {
+  try {
+    const orderNumber = String(req.body?.orderNumber || '').trim().toUpperCase();
+    const phone = cleanPhone(req.body?.phone);
+    const utr = String(req.body?.utr || '').replace(/\s+/g, '').toUpperCase();
+
+    if (!orderNumber || !/^[6-9]\d{9}$/.test(phone)) {
+      return res.status(400).json({ error: 'Valid Order / Booking ID and 10-digit mobile number are required.' });
+    }
+    if (!/^[A-Z0-9]{6,32}$/.test(utr)) {
+      return res.status(400).json({ error: 'Please enter a valid UPI Transaction / UTR ID (6–32 letters or digits).' });
+    }
+
+    const isPreOrder = orderNumber.startsWith('ORX-PO-');
+    const colName = isPreOrder ? 'preorderBookings' : 'orders';
+    const ref = db.collection(colName).doc(orderNumber);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      return res.status(404).json({ error: 'Order / Booking not found.' });
+    }
+    const current = snap.data();
+    if (cleanPhone(current.phone) !== phone) {
+      return res.status(403).json({ error: 'Mobile number does not match this Order / Booking ID.' });
+    }
+    if (current.status === 'cancelled') {
+      return res.status(400).json({ error: 'Cannot submit payment reference for a cancelled order.' });
+    }
+
+    const now = new Date().toISOString();
+    const updates = {
+      paymentUtr: utr,
+      utrSubmittedAt: now,
+      paymentStatus: current.paymentStatus === 'paid' ? 'paid' : 'utr_submitted',
+      trackingNote: `UPI reference (${utr}) received — verifying payment shortly.`,
+      updatedAt: now,
+    };
+    await ref.update(updates);
+    return res.json({ ok: true, utr, paymentStatus: updates.paymentStatus, submittedAt: now });
+  } catch (err) {
+    console.error('POST /api/orders/submit-utr error:', err);
+    return res.status(500).json({ error: 'Unable to save UPI payment reference right now.' });
+  }
+});
+
+// Public Payment Screenshot Upload (stored privately as isPaymentProof: true — admin-only view)
+app.post('/api/orders/submit-payment-proof', limitProofUpload, async (req, res) => {
+  try {
+    const orderNumber = String(req.body?.orderNumber || '').trim().toUpperCase();
+    const phone = cleanPhone(req.body?.phone);
+    const dataUrl = String(req.body?.dataUrl || '');
+    const rawUtr = String(req.body?.utr || '').replace(/\s+/g, '').toUpperCase();
+
+    if (!orderNumber || !/^[6-9]\d{9}$/.test(phone)) {
+      return res.status(400).json({ error: 'Valid Order / Booking ID and 10-digit mobile number are required.' });
+    }
+    const match = dataUrl.match(/^data:(image\/(jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) {
+      return res.status(400).json({ error: 'Please upload a valid payment screenshot (JPEG, PNG, or WebP).' });
+    }
+    const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+    const dataBase64 = match[3];
+    if (dataBase64.length > 980000) {
+      return res.status(400).json({ error: 'Screenshot is too large. Please upload a smaller image.' });
+    }
+    if (rawUtr && !/^[A-Z0-9]{6,32}$/.test(rawUtr)) {
+      return res.status(400).json({ error: 'UPI Transaction / UTR ID should be 6–32 letters or digits.' });
+    }
+
+    const isPreOrder = orderNumber.startsWith('ORX-PO-');
+    const colName = isPreOrder ? 'preorderBookings' : 'orders';
+    const ref = db.collection(colName).doc(orderNumber);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      return res.status(404).json({ error: 'Order / Booking not found.' });
+    }
+    const current = snap.data();
+    if (cleanPhone(current.phone) !== phone) {
+      return res.status(403).json({ error: 'Mobile number does not match this Order / Booking ID.' });
+    }
+    if (current.status === 'cancelled') {
+      return res.status(400).json({ error: 'Cannot upload payment proof for a cancelled order.' });
+    }
+    if (current.paymentStatus === 'paid') {
+      return res.json({
+        ok: true,
+        paymentStatus: 'paid',
+        status: current.status,
+        paymentUtr: current.paymentUtr || rawUtr,
+        alreadyVerified: true,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const proofId = `proof_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    await db.collection('media').doc(proofId).set({
+      mimeType,
+      dataBase64,
+      isPaymentProof: true,
+      orderNumber,
+      createdAt: now,
+    });
+
+    const updates = {
+      paymentProofId: proofId,
+      paymentProofSubmittedAt: now,
+      paymentStatus: 'verification_pending',
+      paymentRejectionNote: '',
+      trackingNote: 'Payment screenshot received — awaiting verification from Orvexa Collectibles.',
+      updatedAt: now,
+    };
+    if (rawUtr) {
+      updates.paymentUtr = rawUtr;
+      updates.utrSubmittedAt = now;
+    }
+    await ref.update(updates);
+
+    return res.status(201).json({
+      ok: true,
+      paymentStatus: 'verification_pending',
+      status: current.status,
+      paymentUtr: updates.paymentUtr || current.paymentUtr || '',
+      submittedAt: now,
+    });
+  } catch (err) {
+    console.error('POST /api/orders/submit-payment-proof error:', err);
+    return res.status(500).json({ error: 'Could not upload payment screenshot right now.' });
+  }
+});
+
+// Public live payment verification status check (requires matching Order/Booking ID + Phone)
+app.get('/api/orders/payment-status', limitPaymentStatus, async (req, res) => {
+  try {
+    const orderNumber = String(req.query.orderNumber || '').trim().toUpperCase();
+    const phone = cleanPhone(req.query.phone);
+    if (!orderNumber || !/^[6-9]\d{9}$/.test(phone)) {
+      return res.status(400).json({ error: 'Valid Order / Booking ID and mobile number required.' });
+    }
+    const isPreOrder = orderNumber.startsWith('ORX-PO-');
+    const colName = isPreOrder ? 'preorderBookings' : 'orders';
+    const doc = await db.collection(colName).doc(orderNumber).get();
+    if (!doc.exists) return res.status(404).json({ error: 'Order / Booking not found.' });
+    const d = doc.data();
+    if (cleanPhone(d.phone) !== phone) return res.status(403).json({ error: 'Phone mismatch.' });
+    return res.json({
+      paymentStatus: d.paymentStatus || 'pending_confirmation',
+      status: d.status,
+      paymentUtr: d.paymentUtr || '',
+      hasScreenshot: Boolean(d.paymentProofId),
+      verifiedAt: d.paymentVerifiedAt || '',
+      rejectionNote: d.paymentRejectionNote || '',
+      trackingNote: d.trackingNote || '',
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Could not check payment status.' });
+  }
+});
+
+// Admin-only private payment screenshot viewer
+app.get('/api/admin/payment-proof/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!id) return res.status(400).send('Invalid proof id');
+    const doc = await db.collection('media').doc(id).get();
+    if (!doc.exists || !doc.data().isPaymentProof) return res.status(404).send('Not found');
+    const { mimeType, dataBase64 } = doc.data();
+    const buf = Buffer.from(dataBase64, 'base64');
+    res.setHeader('Content-Type', mimeType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return res.send(buf);
+  } catch (err) {
+    return res.status(500).send('Failed to load screenshot');
+  }
+});
+
+async function handleVerifyPayment(collectionName, id, body, adminEmail, res) {
+  const docId = String(id || '').trim();
+  const action = body?.action === 'reject' ? 'reject' : body?.action === 'approve' ? 'approve' : '';
+  if (!action) return res.status(400).json({ error: 'Invalid verification action.' });
+  const note = String(body?.note || '').trim().slice(0, 260);
+  const ref = db.collection(collectionName).doc(docId);
+  const snap = await ref.get();
+  if (!snap.exists) return res.status(404).json({ error: 'Record not found.' });
+  const current = snap.data();
+  const now = new Date().toISOString();
+  const isPreOrder = collectionName === 'preorderBookings';
+
+  let updates;
+  if (action === 'approve') {
+    const nextStatus = isPreOrder
+      ? current.status === 'advance_pending'
+        ? 'advance_paid'
+        : current.status
+      : current.status === 'pending'
+      ? 'confirmed'
+      : current.status;
+    updates = {
+      paymentStatus: 'paid',
+      paymentVerifiedAt: now,
+      paymentVerifiedBy: adminEmail,
+      paymentRejectionNote: '',
+      status: nextStatus,
+      trackingNote: isPreOrder
+        ? 'Advance payment verified! Your pre-order booking is confirmed.'
+        : 'Payment verified! Order confirmed and preparing for processing.',
+      updatedAt: now,
+    };
+  } else {
+    updates = {
+      paymentStatus: 'not_received',
+      paymentRejectedAt: now,
+      paymentVerifiedBy: adminEmail,
+      paymentRejectionNote:
+        note ||
+        'Payment was not received in our UPI account yet. Please contact us on WhatsApp with your receipt.',
+      trackingNote:
+        note ||
+        'Payment not received yet — please contact Orvexa Collectibles on WhatsApp.',
+      updatedAt: now,
+    };
+  }
+
+  await ref.update(updates);
+  return res.json({ ok: true, id: docId, ...updates });
+}
+
+app.post('/api/admin/orders/:id/verify-payment', requireAdmin, async (req, res) => {
+  try {
+    return await handleVerifyPayment('orders', req.params.id, req.body, req.adminUser.email, res);
+  } catch (err) {
+    return res.status(500).json({ error: 'Could not update payment verification.' });
+  }
+});
+
+app.post('/api/admin/preorder-bookings/:id/verify-payment', requireAdmin, async (req, res) => {
+  try {
+    return await handleVerifyPayment(
+      'preorderBookings',
+      req.params.id,
+      req.body,
+      req.adminUser.email,
+      res
+    );
+  } catch (err) {
+    return res.status(500).json({ error: 'Could not update pre-order payment verification.' });
   }
 });
 
@@ -1288,8 +2092,18 @@ app.get('/api/preorders/:slugOrId', async (req, res) => {
   }
 });
 
-app.post('/api/preorders/book', async (req, res) => {
+app.post('/api/preorders/book', limitPreOrderBook, async (req, res) => {
   try {
+    const settings = await getSettings();
+    if (settings.maintenanceMode || settings.ordersClosed) {
+      return res.status(503).json({
+        error:
+          settings.maintenanceMessage ||
+          'ORVEXA COLLECTIBLES is temporarily under maintenance. Pre-order reservations are paused and will reopen shortly.',
+        maintenance: true,
+      });
+    }
+
     const b = req.body || {};
     const preorderId = String(b.preorderId || '').trim();
     const rawQty = Number(b.quantity ?? 1);
@@ -1388,6 +2202,7 @@ app.post('/api/preorders/book', async (req, res) => {
       return bookingData;
     });
 
+    scheduleLiveBroadcast('preorder-booked');
     return res.status(201).json({ booking: saved });
   } catch (err) {
     const msg = err?.message || 'Unable to reserve pre-order slot.';
@@ -1398,7 +2213,7 @@ app.post('/api/preorders/book', async (req, res) => {
 });
 
 // Public Contact Inquiry
-app.post('/api/inquiries', async (req, res) => {
+app.post('/api/inquiries', limitInquiries, async (req, res) => {
   try {
     const name = String(req.body?.name || '').trim().slice(0, 120);
     const phone = String(req.body?.phone || '').trim().slice(0, 20);
@@ -1459,8 +2274,11 @@ app.get('/api/admin/overview', requireAdmin, async (req, res) => {
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
     const validOrders = orders.filter((o) => o.status !== 'cancelled');
+    const cancelledOrders = orders.length - validOrders.length;
+    const activePreOrderBookings = preorderBookings.filter((b) => b.status !== 'cancelled');
+    const cancelledPreOrderBookings = preorderBookings.length - activePreOrderBookings.length;
     const totalRevenue = validOrders.reduce((acc, o) => acc + Number(o.total || 0), 0);
-    const pendingOrders = orders.filter((o) => o.status === 'pending').length;
+    const pendingOrders = validOrders.filter((o) => o.status === 'pending').length;
     const lowStockCount = products.filter((p) => Number(p.stock || 0) <= 3).length;
     const outOfStockCount = products.filter((p) => Number(p.stock || 0) === 0).length;
     const sampleCount = products.filter((p) => p.isSample).length;
@@ -1473,7 +2291,8 @@ app.get('/api/admin/overview', requireAdmin, async (req, res) => {
     return res.json({
       stats: {
         totalRevenue,
-        totalOrders: orders.length,
+        totalOrders: validOrders.length,
+        cancelledOrders,
         pendingOrders,
         totalProducts: products.length,
         lowStockCount,
@@ -1481,17 +2300,20 @@ app.get('/api/admin/overview', requireAdmin, async (req, res) => {
         sampleCount,
         openInquiries: inquiries.filter((i) => i.status === 'open').length,
         totalPreOrders: preorders.length,
-        pendingPreOrderBookings: preorderBookings.filter((b) => b.status === 'advance_pending').length,
+        totalPreOrderBookings: activePreOrderBookings.length,
+        cancelledPreOrderBookings,
+        pendingPreOrderBookings: activePreOrderBookings.filter((b) => b.status === 'advance_pending').length,
       },
       categoryBreakdown,
       products,
       categories,
-      orders,
+      orders: validOrders,
       inquiries,
       preorders,
-      preorderBookings,
+      preorderBookings: activePreOrderBookings,
       settings,
       razorpayConfigured: Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET),
+      trackingProvider: getActiveTrackingProvider(),
     });
   } catch (err) {
     console.error('Admin overview error:', err);
@@ -1510,20 +2332,24 @@ app.post('/api/admin/upload-image', requireAdmin, async (req, res) => {
     }
     const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
     const dataBase64 = match[3];
-    if (dataBase64.length > 1100000) {
+    if (dataBase64.length > 980000) {
       return res.status(400).json({
-        error: 'Image is too large after compression. Please use a smaller image (under 800 KB).',
+        error: 'Image is too large after HD optimization. Please upload a smaller image (under 700 KB binary).',
       });
     }
+    const width = Number.isInteger(Number(req.body?.width)) ? Math.max(0, Number(req.body.width)) : 0;
+    const height = Number.isInteger(Number(req.body?.height)) ? Math.max(0, Number(req.body.height)) : 0;
     const id = `img_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     await db.collection('media').doc(id).set({
       mimeType,
       dataBase64,
+      width,
+      height,
       filename,
       uploadedBy: req.adminUser.email,
       createdAt: new Date().toISOString(),
     });
-    return res.status(201).json({ id, url: `/api/media/${id}` });
+    return res.status(201).json({ id, url: `/api/media/${id}`, width, height });
   } catch (err) {
     return res.status(500).json({ error: 'Image upload failed.' });
   }
@@ -1690,13 +2516,23 @@ app.delete('/api/admin/categories/:id', requireAdmin, async (req, res) => {
 app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
-    const allowedStatuses = ['pending', 'confirmed', 'packed', 'shipped', 'delivered', 'cancelled'];
+    const allowedStatuses = [
+      'pending',
+      'confirmed',
+      'packed',
+      'picked_up',
+      'in_transit',
+      'shipped',
+      'delivered',
+      'cancelled',
+    ];
     const nextStatus = String(req.body?.status || '').trim();
     if (!allowedStatuses.includes(nextStatus)) {
       return res.status(400).json({ error: 'Invalid order status.' });
     }
     const trackingCode = req.body?.trackingCode !== undefined ? String(req.body.trackingCode).trim().slice(0, 120) : undefined;
     const trackingNote = req.body?.trackingNote !== undefined ? String(req.body.trackingNote).trim().slice(0, 300) : undefined;
+    const courier = req.body?.courier !== undefined ? String(req.body.courier).trim().toLowerCase().slice(0, 40) : undefined;
     const now = new Date().toISOString();
 
     const updatedOrder = await db.runTransaction(async (tx) => {
@@ -1705,35 +2541,141 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
       if (!snap.exists) throw new Error('Order not found.');
       const current = snap.data();
 
-      // Restore stock once if transitioning to cancelled
+      // Restore stock once if transitioning to cancelled (read all docs before any writes)
+      let restoredItems = 0;
       if (nextStatus === 'cancelled' && current.status !== 'cancelled') {
+        const restoreMap = new Map();
         for (const item of current.items || []) {
-          const prodRef = db.collection('products').doc(item.productId);
-          const prodSnap = await tx.get(prodRef);
-          if (prodSnap.exists) {
-            tx.update(prodRef, {
-              stock: Number(prodSnap.data().stock || 0) + Number(item.quantity || 0),
-              updatedAt: now,
-            });
+          const pid = String(item?.productId || '').trim();
+          const qty = Math.max(0, Number(item?.quantity || 0));
+          if (!pid || qty <= 0) continue;
+          restoreMap.set(pid, (restoreMap.get(pid) || 0) + qty);
+        }
+        const entries = Array.from(restoreMap.entries());
+        if (entries.length > 0) {
+          const prodRefs = entries.map(([pid]) => db.collection('products').doc(pid));
+          const prodSnaps = await tx.getAll(...prodRefs);
+          for (let i = 0; i < entries.length; i++) {
+            const [, qty] = entries[i];
+            const prodSnap = prodSnaps[i];
+            if (prodSnap.exists) {
+              tx.update(prodRefs[i], {
+                stock: Number(prodSnap.data().stock || 0) + qty,
+                active: true,
+                updatedAt: now,
+              });
+              restoredItems += qty;
+            }
           }
         }
       }
 
       const updates = { status: nextStatus, updatedAt: now };
+      if (['packed', 'picked_up', 'in_transit', 'delivered'].includes(nextStatus)) {
+        updates.trackingStage = nextStatus;
+        if (trackingNote === undefined) {
+          updates.trackingNote = STAGE_DEFAULT_NOTES[nextStatus];
+        }
+      }
+      if (nextStatus === 'cancelled' && current.status !== 'cancelled') {
+        updates.cancelledAt = now;
+      }
       if (trackingCode !== undefined) updates.trackingCode = trackingCode;
+      if (courier !== undefined) {
+        updates.courier = courier;
+        updates.trackingUrl = getCourierTrackingUrl(courier, trackingCode ?? current.trackingCode);
+      }
       if (trackingNote !== undefined) updates.trackingNote = trackingNote;
       if (nextStatus === 'delivered' && current.paymentMethod === 'cod') {
         updates.paymentStatus = 'paid';
       }
       tx.update(ref, updates);
-      return { id: snap.id, ...current, ...updates };
+      return { id: snap.id, ...current, ...updates, restoredItems };
     });
 
+    if (nextStatus === 'cancelled') {
+      scheduleLiveBroadcast('order-cancelled');
+    }
     return res.json({ order: updatedOrder });
   } catch (err) {
     return res.status(err.message === 'Order not found.' ? 404 : 500).json({
       error: err.message || 'Could not update order status.',
     });
+  }
+});
+
+// Save courier + tracking ID and enable automatic courier status syncing
+async function saveTrackingForDoc(collectionName, id, body, res) {
+  const docId = String(id || '').trim();
+  const trackingCode = String(body?.trackingCode || '').trim().slice(0, 120);
+  const courier = String(body?.courier || 'auto').trim().toLowerCase().slice(0, 40);
+  if (!trackingCode) {
+    return res.status(400).json({ error: 'Please enter a valid Tracking ID / AWB number.' });
+  }
+  const safeCourier = COURIER_REGISTRY[courier] ? courier : 'other';
+  const ref = db.collection(collectionName).doc(docId);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    return res.status(404).json({ error: 'Record not found.' });
+  }
+  const current = snap.data();
+  const now = new Date().toISOString();
+  const trackingUrl = getCourierTrackingUrl(safeCourier, trackingCode);
+
+  const updates = {
+    trackingCode,
+    courier: safeCourier,
+    trackingUrl,
+    autoTrackEnabled: true,
+    updatedAt: now,
+  };
+
+  // Automatically set stage to "packed" when a tracking ID is first uploaded
+  const curRank = SHIPMENT_STAGE_ORDER[current.status] || 0;
+  if (curRank === 0 && current.status !== 'cancelled') {
+    updates.status = 'packed';
+    updates.trackingStage = 'packed';
+    updates.trackingNote = STAGE_DEFAULT_NOTES.packed;
+  }
+
+  await ref.update(updates);
+
+  const provider = getActiveTrackingProvider();
+  let syncResult = { checked: false, updated: false, providerConfigured: provider.configured, providerLabel: provider.label };
+  if (provider.configured) {
+    const r = await syncSingleShipmentDoc(collectionName, docId, { ...current, ...updates });
+    syncResult = { ...r, providerConfigured: true, providerLabel: provider.label };
+  }
+
+  const latest = await ref.get();
+  return res.json({
+    record: { id: latest.id, ...latest.data() },
+    sync: syncResult,
+  });
+}
+
+app.put('/api/admin/orders/:id/tracking', requireAdmin, async (req, res) => {
+  try {
+    return await saveTrackingForDoc('orders', req.params.id, req.body, res);
+  } catch (err) {
+    return res.status(500).json({ error: 'Could not save tracking ID.' });
+  }
+});
+
+app.put('/api/admin/preorder-bookings/:id/tracking', requireAdmin, async (req, res) => {
+  try {
+    return await saveTrackingForDoc('preorderBookings', req.params.id, req.body, res);
+  } catch (err) {
+    return res.status(500).json({ error: 'Could not save pre-order tracking ID.' });
+  }
+});
+
+app.post('/api/admin/tracking/sync', requireAdmin, async (req, res) => {
+  try {
+    const summary = await syncAllActiveShipments();
+    return res.json(summary);
+  } catch (err) {
+    return res.status(500).json({ error: 'Could not sync courier tracking.' });
   }
 });
 
@@ -1862,6 +2804,9 @@ app.patch('/api/admin/preorder-bookings/:id/status', requireAdmin, async (req, r
       'advance_paid',
       'arrived',
       'balance_paid',
+      'packed',
+      'picked_up',
+      'in_transit',
       'dispatched',
       'delivered',
       'cancelled',
@@ -1898,6 +2843,9 @@ app.patch('/api/admin/preorder-bookings/:id/status', requireAdmin, async (req, r
         advance_paid: 'Advance confirmed! Your pre-order slot is locked in.',
         arrived: 'Your model has arrived! Please complete the balance payment for dispatch.',
         balance_paid: 'Balance payment confirmed. Preparing protective packaging.',
+        packed: 'Your pre-order is processing and being prepared for courier pickup.',
+        picked_up: 'Picked up by the courier partner from Orvexa Collectibles.',
+        in_transit: 'Shipment is in transit to your delivery address.',
         dispatched: 'Dispatched securely! Track with your courier AWB code.',
         delivered: 'Delivered safely. Thank you for pre-ordering with Orvexa Collectibles!',
         cancelled: 'Pre-order reservation cancelled.',
@@ -1908,11 +2856,20 @@ app.patch('/api/admin/preorder-bookings/:id/status', requireAdmin, async (req, r
         trackingNote: trackingNote !== undefined ? trackingNote : defaultNotes[nextStatus],
         updatedAt: now,
       };
+      if (['packed', 'picked_up', 'in_transit', 'delivered'].includes(nextStatus)) {
+        updates.trackingStage = nextStatus;
+      }
+      if (nextStatus === 'cancelled' && current.status !== 'cancelled') {
+        updates.cancelledAt = now;
+      }
       if (trackingCode !== undefined) updates.trackingCode = trackingCode;
       tx.update(ref, updates);
       return { id: snap.id, ...current, ...updates };
     });
 
+    if (nextStatus === 'cancelled') {
+      scheduleLiveBroadcast('preorder-booking-cancelled');
+    }
     return res.json({ booking: updatedBooking });
   } catch (err) {
     return res.status(err.message === 'Booking not found.' ? 404 : 500).json({
@@ -1946,11 +2903,22 @@ app.put('/api/admin/settings', requireAdmin, async (req, res) => {
       city: String(b.city || '').trim().slice(0, 120),
       instagramHandle: String(b.instagramHandle || '').trim().slice(0, 80),
       upiId: String(b.upiId || '').trim().slice(0, 100),
+      upiQrImage: /^(\/|https?:\/\/)/.test(String(b.upiQrImage || '').trim())
+        ? String(b.upiQrImage).trim().slice(0, 300)
+        : '/images/upi-qr-9054916996.jpg',
       shippingFlatFee: Math.max(0, Number(b.shippingFlatFee ?? 99)),
-      freeShippingThreshold: Math.max(0, Number(b.freeShippingThreshold ?? 1999)),
+      freeShippingThreshold: Math.max(0, Number(b.freeShippingThreshold ?? 4999)),
       codFee: Math.max(0, Number(b.codFee ?? 49)),
       announcementText: String(b.announcementText || '').trim().slice(0, 200),
       showDemoNotice: Boolean(b.showDemoNotice),
+      maintenanceMode: Boolean(b.maintenanceMode),
+      ordersClosed: Boolean(b.ordersClosed),
+      maintenanceMessage: String(
+        b.maintenanceMessage ??
+          "We're updating our showroom and curating new die-cast arrivals. Orders and pre-orders are temporarily paused and will reopen shortly."
+      )
+        .trim()
+        .slice(0, 400),
       updatedAt: new Date().toISOString(),
     };
     await db.collection('settings').doc('storefront').set(updates, { merge: true });
@@ -1975,7 +2943,14 @@ const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
 
 app.listen(PORT, host, () => {
   console.log(`ORVEXA COLLECTIBLES server listening at http://localhost:${PORT}`);
+  startRealtimeWatchers();
   ensureSeedData()
     .then(() => runSiteHealthAudit({ autoFix: true }))
+    .then(() => syncAllActiveShipments())
     .catch((err) => console.error('Startup health check error:', err.message));
+  setInterval(() => {
+    syncAllActiveShipments().catch((err) =>
+      console.error('Scheduled tracking sync error:', err.message)
+    );
+  }, 15 * 60 * 1000);
 });

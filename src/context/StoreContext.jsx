@@ -11,17 +11,23 @@ const FALLBACK_SETTINGS = {
   city: 'Mumbai, Maharashtra, India',
   instagramHandle: '@orvexacollectibles',
   upiId: 'orvexacollectibles@upi',
+  upiQrImage: '/images/upi-qr-9054916996.jpg',
   shippingFlatFee: 99,
-  freeShippingThreshold: 1999,
+  freeShippingThreshold: 4999,
   codFee: 49,
-  announcementText: 'Free protective-box shipping across India on orders above ₹1,999',
+  announcementText: 'Free protective-box shipping across India on orders above ₹4,999',
   showDemoNotice: true,
+  maintenanceMode: false,
+  ordersClosed: false,
+  maintenanceMessage:
+    "We're updating our showroom and curating new die-cast arrivals. Orders and pre-orders are temporarily paused and will reopen shortly.",
 };
 
 export function StoreProvider({ children }) {
   const [settings, setSettings] = useState(FALLBACK_SETTINGS);
   const [categories, setCategories] = useState([]);
   const [products, setProducts] = useState([]);
+  const [preorders, setPreorders] = useState([]);
   const [payments, setPayments] = useState({
     razorpayEnabled: false,
     razorpayKeyId: null,
@@ -36,29 +42,71 @@ export function StoreProvider({ children }) {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? '' : prev));
-    }, 2800);
+    }, 3200);
+  }, []);
+
+  const applyCatalogPayload = useCallback((data) => {
+    if (!data || typeof data !== 'object') return;
+    if (data.settings) setSettings({ ...FALLBACK_SETTINGS, ...data.settings });
+    if (Array.isArray(data.categories)) setCategories(data.categories);
+    if (Array.isArray(data.products)) setProducts(data.products);
+    if (Array.isArray(data.preorders)) setPreorders(data.preorders);
+    if (data.payments) setPayments(data.payments);
   }, []);
 
   const refreshCatalog = useCallback(async () => {
     try {
       setError('');
-      const res = await fetch('/api/catalog');
+      const res = await fetch('/api/catalog', { cache: 'no-store' });
       if (!res.ok) throw new Error('Unable to load store catalogue.');
       const data = await res.json();
-      if (data.settings) setSettings({ ...FALLBACK_SETTINGS, ...data.settings });
-      setCategories(Array.isArray(data.categories) ? data.categories : []);
-      setProducts(Array.isArray(data.products) ? data.products : []);
-      if (data.payments) setPayments(data.payments);
+      applyCatalogPayload(data);
     } catch (err) {
       setError(err?.message || 'Catalogue failed to load.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyCatalogPayload]);
 
   useEffect(() => {
     refreshCatalog();
   }, [refreshCatalog]);
+
+  // Real-time cross-device stock, pre-order, and maintenance sync via SSE
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return undefined;
+    let es = null;
+    try {
+      es = new EventSource('/api/catalog/stream');
+      es.addEventListener('catalog', (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          applyCatalogPayload(data);
+          setLoading(false);
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      });
+    } catch {
+      // EventSource unsupported; fallback listeners below still sync
+    }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCatalog();
+      }
+    };
+    const handleOnline = () => refreshCatalog();
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      if (es) es.close();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [applyCatalogPayload, refreshCatalog]);
 
   return (
     <StoreContext.Provider
@@ -66,6 +114,7 @@ export function StoreProvider({ children }) {
         settings,
         categories,
         products,
+        preorders,
         payments,
         loading,
         error,

@@ -1,15 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
-import { Menu, X, ShoppingBag, MessageCircle } from 'lucide-react';
+import { Menu, X, ShoppingBag, MessageCircle, Volume2, VolumeX } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
+import AutomotiveFX from './AutomotiveFX';
+import { isSoundEnabled, setSoundEnabled, playRevBlip } from '../lib/carSound';
 import { buildWhatsAppUrl } from '../lib/format';
 
 export default function Layout({ children }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
   const { summary } = useCart();
   const { settings, toast } = useStore();
   const location = useLocation();
+
+  useEffect(() => {
+    const sync = (e) => setSoundOn(Boolean(e.detail));
+    window.addEventListener('orvexa:sound-change', sync);
+    return () => window.removeEventListener('orvexa:sound-change', sync);
+  }, []);
+
+  function handleToggleSound() {
+    const next = !soundOn;
+    setSoundEnabled(next);
+    if (next) playRevBlip();
+  }
 
   useEffect(() => {
     setMenuOpen(false);
@@ -23,6 +38,7 @@ export default function Layout({ children }) {
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+      <AutomotiveFX />
       {settings.announcementText && (
         <div className="announcement-bar">{settings.announcementText}</div>
       )}
@@ -79,6 +95,18 @@ export default function Layout({ children }) {
           </nav>
 
           <div className="nav-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={handleToggleSound}
+              aria-label={soundOn ? 'Mute engine sound effects' : 'Enable engine sound effects'}
+              title={soundOn ? 'Engine SFX: ON (click to mute)' : 'Engine SFX: OFF (click to enable)'}
+              data-no-car-sfx="true"
+              id="nav-sound-toggle"
+            >
+              {soundOn ? <Volume2 size={17} color="#D4AF37" /> : <VolumeX size={17} />}
+            </button>
+
             <Link to="/cart" className="icon-btn" aria-label="Shopping Cart" id="nav-cart-btn">
               <ShoppingBag size={18} />
               {summary.count > 0 && <span className="cart-badge">{summary.count}</span>}

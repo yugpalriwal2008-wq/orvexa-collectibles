@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, MessageCircle, CalendarClock } from 'lucide-react';
+import { Search, MessageCircle, CalendarClock, ExternalLink, Truck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import PageMeta from '../components/PageMeta';
+import ShipmentTracker from '../components/ShipmentTracker';
 import {
   buildWhatsAppUrl,
   formatDate,
@@ -10,9 +11,6 @@ import {
   ORDER_STATUS_META,
   PREORDER_BOOKING_STATUS_META,
 } from '../lib/format';
-
-const ORDER_STEPS = ['Placed', 'Confirmed', 'Packed', 'Dispatched', 'Delivered'];
-const PO_STEPS = ['Reserved', 'Advance Paid', 'Arrived', 'Balance Paid', 'Dispatched', 'Delivered'];
 
 export default function TrackOrderPage() {
   const { settings } = useStore();
@@ -32,7 +30,7 @@ export default function TrackOrderPage() {
     setLoading(true);
     try {
       const url = `/api/orders/track?orderNumber=${encodeURIComponent(orderNumber.trim())}&phone=${encodeURIComponent(phone.trim())}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not locate your order.');
       if (data.isPreOrder && data.preorderBooking) {
@@ -57,21 +55,21 @@ export default function TrackOrderPage() {
     <>
       <PageMeta
         title="Track Your Order"
-        description="Check live status, ETA, and courier details for your Orvexa Collectibles order or pre-order reservation."
+        description="Quickly check Processing, Picked Up, In Transit, or Delivered status beside your Orvexa Collectibles order."
       />
 
-      <div className="shop-header">
+      <div className="shop-header" style={{ padding: '44px 0 28px' }}>
         <div className="container">
-          <span className="eyebrow blue">Order &amp; Pre-Order Status</span>
+          <span className="eyebrow blue">Quick Order Status</span>
           <h1 className="section-title">Track Your Order</h1>
           <p className="section-subtitle">
             Enter your Order ID (<span className="mono">ORX-...</span>) or Pre-Order Booking ID (
-            <span className="mono">ORX-PO-...</span>) along with your 10-digit mobile number.
+            <span className="mono">ORX-PO-...</span>) and mobile number to see status right beside your order.
           </p>
         </div>
       </div>
 
-      <div className="container section-sm" style={{ maxWidth: 820 }}>
+      <div className="container section-sm" style={{ maxWidth: 960, paddingTop: 24 }}>
         <form onSubmit={handleTrack} className="panel stack-md">
           <div className="form-grid-2">
             <div className="field">
@@ -113,173 +111,177 @@ export default function TrackOrderPage() {
         </form>
 
         {order && (
-          <div className="panel stack-md" style={{ marginTop: 24 }}>
-            <div className="row-between" style={{ flexWrap: 'wrap' }}>
-              <div>
-                <span className="eyebrow" style={{ marginBottom: 4 }}>
-                  {order.orderNumber}
-                </span>
-                <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.35rem' }}>
-                  Placed on {formatDate(order.createdAt)}
-                </h2>
-              </div>
-              <span className="status-pill" style={{ color: statusMeta.color }}>
-                {statusMeta.label}
-              </span>
-            </div>
-
-            {order.status !== 'cancelled' && (
-              <div className="timeline">
-                {ORDER_STEPS.map((label, idx) => (
-                  <div
-                    key={label}
-                    className={`timeline-step ${idx <= statusMeta.step ? 'done' : ''}`}
-                  >
-                    <div className="timeline-dot">{idx <= statusMeta.step ? '✓' : idx + 1}</div>
-                    <span style={{ fontSize: '0.78rem', color: idx <= statusMeta.step ? 'var(--ink-primary)' : 'var(--ink-muted)' }}>
-                      {label}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {order.trackingNote && <div className="alert alert-info">{order.trackingNote}</div>}
-
-            {order.trackingCode && (
-              <p style={{ fontSize: '0.92rem' }}>
-                <strong>Courier / AWB Tracking:</strong>{' '}
-                <span className="mono" style={{ color: 'var(--gold-champagne)' }}>
-                  {order.trackingCode}
-                </span>
-              </p>
-            )}
-
-            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
-              {order.items.map((item) => (
-                <div key={item.productId} className="row-between" style={{ padding: '6px 0', fontSize: '0.9rem' }}>
-                  <span className="muted">
-                    {item.name} × {item.quantity}
+          <div className="panel stack-md" style={{ marginTop: 20 }}>
+            <div className="track-split-grid">
+              {/* Left: compact order snapshot */}
+              <div className="stack-sm">
+                <div className="row-gap">
+                  <span className="mono" style={{ fontWeight: 700, color: 'var(--gold-bright)', fontSize: '0.96rem' }}>
+                    {order.orderNumber}
                   </span>
-                  <span className="mono">{formatINR(item.lineTotal)}</span>
+                  <span className="status-pill" style={{ color: statusMeta.color }}>
+                    {statusMeta.label}
+                  </span>
                 </div>
-              ))}
-              <div className="summary-row total">
-                <span>Total</span>
-                <span className="mono">{formatINR(order.total)}</span>
+                <div style={{ fontSize: '0.9rem', color: 'var(--ink-primary)' }}>
+                  {(order.items || []).map((item) => `${item.name} × ${item.quantity}`).join(' • ')}
+                </div>
+                <div className="muted" style={{ fontSize: '0.8rem' }}>
+                  Placed {formatDate(order.createdAt)} · {order.city}, {order.state} - {order.pincode} ·{' '}
+                  <strong className="mono" style={{ color: 'var(--ink-primary)' }}>{formatINR(order.total)}</strong>
+                </div>
+                {order.trackingCode && (
+                  <div className="row-gap" style={{ fontSize: '0.82rem' }}>
+                    <Truck size={14} color="var(--gold-primary)" />
+                    <span>
+                      {order.courierLabel ? `${order.courierLabel}: ` : 'AWB: '}
+                      <span className="mono" style={{ color: 'var(--gold-champagne)' }}>
+                        {order.trackingCode}
+                      </span>
+                    </span>
+                    {order.trackingUrl && (
+                      <a
+                        href={order.trackingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="row-gap"
+                        style={{ color: 'var(--gold-bright)', fontSize: '0.78rem', gap: 4 }}
+                      >
+                        Courier Page <ExternalLink size={12} />
+                      </a>
+                    )}
+                  </div>
+                )}
               </div>
-              <p className="muted" style={{ fontSize: '0.82rem', marginTop: 8 }}>
-                Destination: {order.city}, {order.state} - {order.pincode}
-              </p>
+
+              {/* Right: exact 4-stage live status right beside the order */}
+              <div className="stack-sm">
+                {order.status === 'cancelled' ? (
+                  <div className="alert alert-error">This order has been cancelled.</div>
+                ) : (
+                  <ShipmentTracker status={order.status} trackingStage={order.trackingStage} />
+                )}
+                {order.trackingNote && (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--ink-secondary)', textAlign: 'center' }}>
+                    {order.trackingNote}
+                  </div>
+                )}
+                {order.lastTrackedAt && (
+                  <div className="muted" style={{ fontSize: '0.72rem', textAlign: 'center' }}>
+                    Last courier sync: {new Date(order.lastTrackedAt).toLocaleString('en-IN')}
+                  </div>
+                )}
+              </div>
             </div>
 
-            <a
-              href={buildWhatsAppUrl(
-                settings.whatsappNumber,
-                `Hi ${settings.brandName}, I'd like an update on Order ${order.orderNumber}.`
+            <div className="row-between" style={{ flexWrap: 'wrap', paddingTop: 12, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+              {Array.isArray(order.trackingEvents) && order.trackingEvents.length > 0 ? (
+                <div className="muted" style={{ fontSize: '0.78rem' }}>
+                  Latest scan: <strong style={{ color: 'var(--ink-primary)' }}>{order.trackingEvents[0].statusText}</strong>
+                  {order.trackingEvents[0].location ? ` · ${order.trackingEvents[0].location}` : ''}
+                </div>
+              ) : (
+                <span className="muted" style={{ fontSize: '0.78rem' }}>
+                  Stages: Processing · Picked Up · In Transit · Delivered
+                </span>
               )}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-whatsapp btn-sm"
-              style={{ alignSelf: 'flex-start' }}
-            >
-              <MessageCircle size={15} />
-              Ask About This Order on WhatsApp
-            </a>
+              <a
+                href={buildWhatsAppUrl(
+                  settings.whatsappNumber,
+                  `Hi ${settings.brandName}, I'd like an update on Order ${order.orderNumber}.`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-whatsapp btn-sm"
+              >
+                <MessageCircle size={14} /> WhatsApp Help
+              </a>
+            </div>
           </div>
         )}
 
         {preorderBooking && (
-          <div className="panel stack-md" style={{ marginTop: 24 }}>
-            <div className="row-between" style={{ flexWrap: 'wrap' }}>
-              <div>
-                <span className="eyebrow" style={{ marginBottom: 4 }}>
-                  PRE-ORDER · {preorderBooking.bookingNumber}
-                </span>
-                <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.35rem' }}>
+          <div className="panel stack-md" style={{ marginTop: 20 }}>
+            <div className="track-split-grid">
+              <div className="stack-sm">
+                <div className="row-gap">
+                  <span className="mono" style={{ fontWeight: 700, color: 'var(--gold-bright)', fontSize: '0.96rem' }}>
+                    {preorderBooking.bookingNumber}
+                  </span>
+                  <span className="status-pill" style={{ color: poMeta.color }}>
+                    {poMeta.label}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.94rem', fontWeight: 600 }}>
                   {preorderBooking.preorderName} × {preorderBooking.quantity}
-                </h2>
-              </div>
-              <span className="status-pill" style={{ color: poMeta.color }}>
-                {poMeta.label}
-              </span>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                fontSize: '0.88rem',
-                color: 'var(--gold-champagne)',
-              }}
-            >
-              <CalendarClock size={16} color="var(--gold-primary)" />
-              <span>Estimated Arrival (ETA): <strong>{preorderBooking.eta}</strong></span>
-            </div>
-
-            {preorderBooking.status !== 'cancelled' && (
-              <div className="timeline">
-                {PO_STEPS.map((label, idx) => (
-                  <div
-                    key={label}
-                    className={`timeline-step ${idx <= poMeta.step ? 'done' : ''}`}
-                  >
-                    <div className="timeline-dot">{idx <= poMeta.step ? '✓' : idx + 1}</div>
-                    <span style={{ fontSize: '0.72rem', color: idx <= poMeta.step ? 'var(--ink-primary)' : 'var(--ink-muted)' }}>
-                      {label}
+                </div>
+                <div className="row-gap" style={{ fontSize: '0.82rem', color: 'var(--gold-champagne)' }}>
+                  <CalendarClock size={14} color="var(--gold-primary)" />
+                  <span>ETA: <strong>{preorderBooking.eta}</strong></span>
+                  <span className="muted">
+                    · Advance {formatINR(preorderBooking.advanceTotal)} · Balance {formatINR(preorderBooking.balanceTotal)}
+                  </span>
+                </div>
+                <div className="muted" style={{ fontSize: '0.8rem' }}>
+                  {preorderBooking.city}, {preorderBooking.state} - {preorderBooking.pincode}
+                </div>
+                {preorderBooking.trackingCode && (
+                  <div className="row-gap" style={{ fontSize: '0.82rem' }}>
+                    <Truck size={14} color="var(--gold-primary)" />
+                    <span>
+                      {preorderBooking.courierLabel ? `${preorderBooking.courierLabel}: ` : 'AWB: '}
+                      <span className="mono" style={{ color: 'var(--gold-champagne)' }}>
+                        {preorderBooking.trackingCode}
+                      </span>
                     </span>
+                    {preorderBooking.trackingUrl && (
+                      <a
+                        href={preorderBooking.trackingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="row-gap"
+                        style={{ color: 'var(--gold-bright)', fontSize: '0.78rem', gap: 4 }}
+                      >
+                        Courier Page <ExternalLink size={12} />
+                      </a>
+                    )}
                   </div>
-                ))}
+                )}
               </div>
-            )}
 
-            {preorderBooking.trackingNote && (
-              <div className="alert alert-info">{preorderBooking.trackingNote}</div>
-            )}
-
-            {preorderBooking.trackingCode && (
-              <p style={{ fontSize: '0.92rem' }}>
-                <strong>Courier / AWB Tracking:</strong>{' '}
-                <span className="mono" style={{ color: 'var(--gold-champagne)' }}>
-                  {preorderBooking.trackingCode}
-                </span>
-              </p>
-            )}
-
-            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
-              <div className="summary-row">
-                <span>Advance Amount</span>
-                <span className="mono" style={{ color: 'var(--gold-bright)' }}>
-                  {formatINR(preorderBooking.advanceTotal)}
-                </span>
+              <div className="stack-sm">
+                {preorderBooking.status === 'cancelled' ? (
+                  <div className="alert alert-error">This pre-order reservation has been cancelled.</div>
+                ) : (
+                  <ShipmentTracker
+                    status={preorderBooking.status}
+                    trackingStage={preorderBooking.trackingStage}
+                  />
+                )}
+                {preorderBooking.trackingNote && (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--ink-secondary)', textAlign: 'center' }}>
+                    {preorderBooking.trackingNote}
+                  </div>
+                )}
               </div>
-              <div className="summary-row">
-                <span>Balance on Arrival</span>
-                <span className="mono">{formatINR(preorderBooking.balanceTotal)}</span>
-              </div>
-              <div className="summary-row total">
-                <span>Total Price</span>
-                <span className="mono">{formatINR(preorderBooking.totalPrice)}</span>
-              </div>
-              <p className="muted" style={{ fontSize: '0.82rem', marginTop: 8 }}>
-                Destination: {preorderBooking.city}, {preorderBooking.state} - {preorderBooking.pincode}
-              </p>
             </div>
 
-            <a
-              href={buildWhatsAppUrl(
-                settings.whatsappNumber,
-                `Hi ${settings.brandName}, I'd like an update on my Pre-Order ${preorderBooking.bookingNumber} (${preorderBooking.preorderName}).`
-              )}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-whatsapp btn-sm"
-              style={{ alignSelf: 'flex-start' }}
-            >
-              <MessageCircle size={15} />
-              Ask About This Pre-Order on WhatsApp
-            </a>
+            <div className="row-between" style={{ flexWrap: 'wrap', paddingTop: 12, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+              <span className="muted" style={{ fontSize: '0.78rem' }}>
+                Stages: Processing · Picked Up · In Transit · Delivered
+              </span>
+              <a
+                href={buildWhatsAppUrl(
+                  settings.whatsappNumber,
+                  `Hi ${settings.brandName}, I'd like an update on my Pre-Order ${preorderBooking.bookingNumber} (${preorderBooking.preorderName}).`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-whatsapp btn-sm"
+              >
+                <MessageCircle size={14} /> WhatsApp Help
+              </a>
+            </div>
           </div>
         )}
       </div>

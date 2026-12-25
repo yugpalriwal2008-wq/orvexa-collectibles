@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ChevronRight,
@@ -95,6 +95,14 @@ export default function ProductDetailPage() {
 
   const [imgIndex, setImgIndex] = useState(0);
   const [qty, setQty] = useState(1);
+
+  useEffect(() => {
+    if (!product) return;
+    const liveStock = Number(product.stock || 0);
+    if (liveStock > 0 && qty > liveStock) {
+      setQty(liveStock);
+    }
+  }, [product, qty]);
 
   if (loading) {
     return (

@@ -1,6 +1,8 @@
 import React from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Layout from './components/Layout';
+import MaintenanceScreen from './components/MaintenanceScreen';
+import { useStore } from './context/StoreContext';
 import HomePage from './pages/HomePage';
 import ShopPage from './pages/ShopPage';
 import ProductDetailPage from './pages/ProductDetailPage';
@@ -18,6 +20,25 @@ import FaqPage from './pages/FaqPage';
 import AdminPage from './pages/AdminPage';
 
 export default function App() {
+  const { settings, loading } = useStore();
+  const location = useLocation();
+  const isAdminRoute = location.pathname.startsWith('/admin');
+  const isTrackRoute = location.pathname.startsWith('/track-order');
+
+  if (!isAdminRoute && loading) {
+    return (
+      <div className="maintenance-page" aria-busy="true">
+        <div className="muted" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', letterSpacing: '0.18em', textTransform: 'uppercase' }}>
+          ORVEXA COLLECTIBLES
+        </div>
+      </div>
+    );
+  }
+
+  if (settings.maintenanceMode && !isAdminRoute && !isTrackRoute) {
+    return <MaintenanceScreen />;
+  }
+
   return (
     <Layout>
       <Routes>

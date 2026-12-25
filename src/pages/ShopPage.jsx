@@ -76,6 +76,20 @@ export default function ShopPage() {
   const activeCategoryName =
     categories.find((c) => c.slug === selectedCategory)?.name || 'All Die-Cast Models';
 
+  const priceLabels = {
+    'under-500': 'Under ₹500',
+    '500-1500': '₹500 – ₹1,500',
+    '1500-3000': '₹1,500 – ₹3,000',
+    'over-3000': 'Above ₹3,000',
+  };
+
+  const activeFilterCount =
+    (selectedCategory !== 'all' ? 1 : 0) +
+    (selectedBrand !== 'all' ? 1 : 0) +
+    (priceRange !== 'all' ? 1 : 0) +
+    (stockFilter !== 'all' ? 1 : 0) +
+    (onlyNew ? 1 : 0);
+
   return (
     <>
       <PageMeta
@@ -93,109 +107,121 @@ export default function ShopPage() {
         </div>
       </div>
 
-      <div className="container shop-layout">
-        <aside className="filters-panel" style={{ display: filtersOpen || undefined }}>
-          <div className="row-between" style={{ marginBottom: 14 }}>
-            <strong style={{ fontFamily: 'var(--font-display)', fontSize: '0.96rem' }}>
-              Filters
-            </strong>
-            <button type="button" className="btn-ghost btn-sm" onClick={clearFilters}>
-              Reset All
-            </button>
-          </div>
+      <div className={`container shop-layout ${filtersOpen ? '' : 'no-filters'}`}>
+        {filtersOpen && (
+          <aside className="filters-panel" aria-label="Product filters">
+            <div className="row-between" style={{ marginBottom: 14 }}>
+              <strong style={{ fontFamily: 'var(--font-display)', fontSize: '0.96rem' }}>
+                Filters
+              </strong>
+              <div className="row-gap" style={{ gap: 6 }}>
+                <button type="button" className="btn-ghost btn-sm" onClick={clearFilters}>
+                  Reset All
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => setFiltersOpen(false)}
+                  aria-label="Hide filters"
+                >
+                  Hide <X size={14} />
+                </button>
+              </div>
+            </div>
 
-          <div className="filter-group">
-            <span className="filter-title">Category</span>
-            <label className="filter-option">
-              <input
-                type="radio"
-                name="category"
-                checked={selectedCategory === 'all'}
-                onChange={() => setCategory('all')}
-              />
-              All Categories
-            </label>
-            {categories.map((cat) => (
-              <label key={cat.id} className="filter-option">
+            <div className="filter-group">
+              <span className="filter-title">Category</span>
+              <label className="filter-option">
                 <input
                   type="radio"
                   name="category"
-                  checked={selectedCategory === cat.slug}
-                  onChange={() => setCategory(cat.slug)}
+                  checked={selectedCategory === 'all'}
+                  onChange={() => setCategory('all')}
                 />
-                {cat.name}
+                All Categories
               </label>
-            ))}
-          </div>
-
-          <div className="filter-group">
-            <span className="filter-title">Brand</span>
-            <select
-              className="select"
-              value={selectedBrand}
-              onChange={(e) => setSelectedBrand(e.target.value)}
-              aria-label="Filter by brand"
-            >
-              <option value="all">All Brands</option>
-              {brands.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
+              {categories.map((cat) => (
+                <label key={cat.id} className="filter-option">
+                  <input
+                    type="radio"
+                    name="category"
+                    checked={selectedCategory === cat.slug}
+                    onChange={() => setCategory(cat.slug)}
+                  />
+                  {cat.name}
+                </label>
               ))}
-            </select>
-          </div>
+            </div>
 
-          <div className="filter-group">
-            <span className="filter-title">Price Range (INR)</span>
-            {[
-              ['all', 'Any price'],
-              ['under-500', 'Under ₹500'],
-              ['500-1500', '₹500 – ₹1,500'],
-              ['1500-3000', '₹1,500 – ₹3,000'],
-              ['over-3000', 'Above ₹3,000'],
-            ].map(([val, label]) => (
-              <label key={val} className="filter-option">
+            <div className="filter-group">
+              <span className="filter-title">Brand</span>
+              <select
+                className="select"
+                value={selectedBrand}
+                onChange={(e) => setSelectedBrand(e.target.value)}
+                aria-label="Filter by brand"
+              >
+                <option value="all">All Brands</option>
+                {brands.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="filter-group">
+              <span className="filter-title">Price Range (INR)</span>
+              {[
+                ['all', 'Any price'],
+                ['under-500', 'Under ₹500'],
+                ['500-1500', '₹500 – ₹1,500'],
+                ['1500-3000', '₹1,500 – ₹3,000'],
+                ['over-3000', 'Above ₹3,000'],
+              ].map(([val, label]) => (
+                <label key={val} className="filter-option">
+                  <input
+                    type="radio"
+                    name="price"
+                    checked={priceRange === val}
+                    onChange={() => setPriceRange(val)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+
+            <div className="filter-group">
+              <span className="filter-title">Availability</span>
+              {[
+                ['all', 'All listings'],
+                ['in', 'In stock only'],
+                ['out', 'Out of stock'],
+              ].map(([val, label]) => (
+                <label key={val} className="filter-option">
+                  <input
+                    type="radio"
+                    name="stock"
+                    checked={stockFilter === val}
+                    onChange={() => setStockFilter(val)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+
+            <div className="filter-group">
+              <label className="filter-option">
                 <input
-                  type="radio"
-                  name="price"
-                  checked={priceRange === val}
-                  onChange={() => setPriceRange(val)}
+                  type="checkbox"
+                  checked={onlyNew}
+                  onChange={(e) => setOnlyNew(e.target.checked)}
                 />
-                {label}
+                New arrivals only
               </label>
-            ))}
-          </div>
-
-          <div className="filter-group">
-            <span className="filter-title">Availability</span>
-            {[
-              ['all', 'All listings'],
-              ['in', 'In stock only'],
-              ['out', 'Out of stock'],
-            ].map(([val, label]) => (
-              <label key={val} className="filter-option">
-                <input
-                  type="radio"
-                  name="stock"
-                  checked={stockFilter === val}
-                  onChange={() => setStockFilter(val)}
-                />
-                {label}
-              </label>
-            ))}
-          </div>
-
-          <div className="filter-group">
-            <label className="filter-option">
-              <input
-                type="checkbox"
-                checked={onlyNew}
-                onChange={(e) => setOnlyNew(e.target.checked)}
-              />
-              New arrivals only
-            </label>
-          </div>
-        </aside>
+            </div>
+          </aside>
+        )}
 
         <div>
           <div className="shop-toolbar">
@@ -214,12 +240,17 @@ export default function ShopPage() {
             <div className="row-gap">
               <button
                 type="button"
-                className="btn btn-outline btn-sm"
+                className={`btn btn-sm ${filtersOpen ? 'btn-primary' : 'btn-outline'}`}
                 onClick={() => setFiltersOpen((o) => !o)}
-                style={{ display: 'none' }}
+                aria-expanded={filtersOpen}
+                id="shop-filters-toggle"
               >
                 <SlidersHorizontal size={15} />
-                Filters
+                {filtersOpen
+                  ? 'Hide Filters'
+                  : activeFilterCount > 0
+                  ? `Show Filters (${activeFilterCount})`
+                  : 'Show Filters'}
               </button>
 
               <select
@@ -239,7 +270,7 @@ export default function ShopPage() {
             </div>
           </div>
 
-          {selectedCategory !== 'all' || selectedBrand !== 'all' || onlyNew || query ? (
+          {(activeFilterCount > 0 || query) && (
             <div className="row-gap" style={{ marginBottom: 20 }}>
               {selectedCategory !== 'all' && (
                 <button
@@ -261,6 +292,26 @@ export default function ShopPage() {
                   {selectedBrand} <X size={12} />
                 </button>
               )}
+              {priceRange !== 'all' && (
+                <button
+                  type="button"
+                  className="tag"
+                  onClick={() => setPriceRange('all')}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  {priceLabels[priceRange]} <X size={12} />
+                </button>
+              )}
+              {stockFilter !== 'all' && (
+                <button
+                  type="button"
+                  className="tag"
+                  onClick={() => setStockFilter('all')}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  {stockFilter === 'in' ? 'In Stock Only' : 'Out of Stock'} <X size={12} />
+                </button>
+              )}
               {onlyNew && (
                 <button
                   type="button"
@@ -271,8 +322,13 @@ export default function ShopPage() {
                   New Arrivals <X size={12} />
                 </button>
               )}
+              {(activeFilterCount > 1 || (activeFilterCount > 0 && query)) && (
+                <button type="button" className="btn-ghost btn-sm" onClick={clearFilters}>
+                  Clear All
+                </button>
+              )}
             </div>
-          ) : null}
+          )}
 
           {loading ? (
             <div className="panel">Loading catalogue...</div>
@@ -287,7 +343,7 @@ export default function ShopPage() {
               </div>
             </div>
           ) : (
-            <div className="products-grid-3">
+            <div className={filtersOpen ? 'products-grid-3' : 'products-grid'}>
               {filtered.map((product) => (
                 <ProductCard key={product.id} product={product} />
               ))}

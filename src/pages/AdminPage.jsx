@@ -21,13 +21,18 @@ import {
   AlertTriangle,
   RefreshCw,
   Copy,
+  XCircle,
+  ClipboardList,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import PageMeta from '../components/PageMeta';
+import ShipmentTracker from '../components/ShipmentTracker';
+import AdminTrackingBar from '../components/AdminTrackingBar';
+import AdminPaymentProofCard from '../components/AdminPaymentProofCard';
 import {
   buildWhatsAppUrl,
-  compressImageToDataUrl,
+  compressImageWithMeta,
   formatDate,
   formatINR,
   ORDER_STATUS_META,
@@ -93,7 +98,8 @@ export default function AdminPage() {
   const [productModal, setProductModal] = useState(null);
   const [categoryModal, setCategoryModal] = useState(null);
   const [preorderModal, setPreorderModal] = useState(null);
-  const [poSubTab, setPoSubTab] = useState('listings');
+  const [poOrderSearch, setPoOrderSearch] = useState('');
+  const [poOrderStatusFilter, setPoOrderStatusFilter] = useState('all');
   const [poImgUrl, setPoImgUrl] = useState('');
   const [newImgUrl, setNewImgUrl] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -103,6 +109,7 @@ export default function AdminPage() {
   const [prodSearch, setProdSearch] = useState('');
   const [healthReport, setHealthReport] = useState(null);
   const [healthBusy, setHealthBusy] = useState(false);
+  const [trackingSyncBusy, setTrackingSyncBusy] = useState(false);
 
   const authedFetch = useCallback(
     async (url, opts = {}) => {
@@ -183,10 +190,10 @@ export default function AdminPage() {
     if (!file) return;
     setUploading(true);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 1000, 0.82);
+      const { dataUrl, width, height, originalKept } = await compressImageWithMeta(file);
       const res = await authedFetch('/api/admin/upload-image', {
         method: 'POST',
-        body: JSON.stringify({ dataUrl, filename: file.name }),
+        body: JSON.stringify({ dataUrl, filename: file.name, width, height }),
       });
       if (target === 'product') {
         setProductModal((prev) => ({
@@ -201,7 +208,12 @@ export default function AdminPage() {
           images: [...(prev.images || []), res.url],
         }));
       }
-      showToast('Image uploaded and saved');
+      const dims = width && height ? ` (${width}×${height})` : '';
+      showToast(
+        originalKept
+          ? `Uploaded original HD image${dims}`
+          : `Uploaded HD optimized image${dims}`
+      );
     } catch (err) {
       alert(err?.message || 'Image upload failed');
     } finally {
@@ -306,6 +318,10 @@ export default function AdminPage() {
   }
 
   async function handleOrderStatus(orderId, status, trackingCode) {
+    if (status === 'cancelled') {
+      const target = (data?.orders || []).find((o) => o.id === orderId);
+      return handleCancelOrder(target || { id: orderId, orderNumber: orderId });
+    }
     try {
       await authedFetch(`/api/admin/orders/${orderId}/status`, {
         method: 'PATCH',
@@ -316,6 +332,34 @@ export default function AdminPage() {
       refreshCatalog();
     } catch (err) {
       alert(err?.message || 'Status update failed.');
+    }
+  }
+
+  async function handleCancelOrder(order) {
+    const orderNumber = order?.orderNumber || order?.id;
+    const confirmed = window.confirm(
+      `Cancel order ${orderNumber}?\n\nThis will immediately remove it from your Orders section and put its product(s) back live in stock across all devices.`
+    );
+    if (!confirmed) return;
+    try {
+      await authedFetch(`/api/admin/orders/${order.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'cancelled' }),
+      });
+      // Immediately disappear from Orders list in UI
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              orders: (prev.orders || []).filter((o) => o.id !== order.id),
+            }
+          : prev
+      );
+      showToast(`Order ${orderNumber} cancelled — product(s) restored live!`);
+      await loadOverview();
+      refreshCatalog();
+    } catch (err) {
+      alert(err?.message || 'Could not cancel order.');
     }
   }
 
@@ -363,6 +407,10 @@ export default function AdminPage() {
   }
 
   async function handlePreOrderBookingStatus(bookingId, status, trackingCode) {
+    if (status === 'cancelled') {
+      const target = (data?.preorderBookings || []).find((b) => b.id === bookingId);
+      return handleCancelPreOrderBooking(target || { id: bookingId, bookingNumber: bookingId });
+    }
     try {
       await authedFetch(`/api/admin/preorder-bookings/${bookingId}/status`, {
         method: 'PATCH',
@@ -370,8 +418,125 @@ export default function AdminPage() {
       });
       showToast(`Reservation ${bookingId} updated`);
       await loadOverview();
+      refreshCatalog();
     } catch (err) {
       alert(err?.message || 'Could not update reservation.');
+    }
+  }
+
+  async function handleCancelPreOrderBooking(booking) {
+    const bookingNumber = booking?.bookingNumber || booking?.id;
+    const confirmed = window.confirm(
+      `Cancel pre-order ${bookingNumber}?\n\nThis will immediately remove it from Pre-Order Orders and return its slot(s) live across all devices.`
+    );
+    if (!confirmed) return;
+    try {
+      await authedFetch(`/api/admin/preorder-bookings/${booking.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'cancelled' }),
+      });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              preorderBookings: (prev.preorderBookings || []).filter((b) => b.id !== booking.id),
+            }
+          : prev
+      );
+      showToast(`Pre-order ${bookingNumber} cancelled — slot(s) restored live!`);
+      await loadOverview();
+      refreshCatalog();
+    } catch (err) {
+      alert(err?.message || 'Could not cancel pre-order reservation.');
+    }
+  }
+
+  async function handleSaveOrderTracking(orderId, payload) {
+    try {
+      const res = await authedFetch(`/api/admin/orders/${orderId}/tracking`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      showToast(
+        res?.sync?.providerConfigured
+          ? res?.sync?.updated
+            ? `Tracking saved & synced live (${res.sync.stage})`
+            : 'Tracking ID saved — auto-sync active'
+          : 'Tracking ID saved & set to Processing (connect courier API key for live scans)'
+      );
+      await loadOverview();
+    } catch (err) {
+      alert(err?.message || 'Could not save tracking ID.');
+    }
+  }
+
+  async function handleSavePreOrderTracking(bookingId, payload) {
+    try {
+      const res = await authedFetch(`/api/admin/preorder-bookings/${bookingId}/tracking`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      showToast(
+        res?.sync?.providerConfigured
+          ? res?.sync?.updated
+            ? `Tracking saved & synced live (${res.sync.stage})`
+            : 'Tracking ID saved — auto-sync active'
+          : 'Tracking ID saved & set to Processing (connect courier API key for live scans)'
+      );
+      await loadOverview();
+    } catch (err) {
+      alert(err?.message || 'Could not save pre-order tracking ID.');
+    }
+  }
+
+  async function handleSyncAllTracking() {
+    setTrackingSyncBusy(true);
+    try {
+      const res = await authedFetch('/api/admin/tracking/sync', { method: 'POST' });
+      if (!res?.providerConfigured) {
+        showToast('Connect Shiprocket, Delhivery, or AfterShip API key to auto-pull live courier scans.');
+      } else {
+        showToast(`Synced ${res.checked} shipment(s) — ${res.updated} status update(s)`);
+        await loadOverview();
+      }
+    } catch (err) {
+      alert(err?.message || 'Tracking sync failed.');
+    } finally {
+      setTrackingSyncBusy(false);
+    }
+  }
+
+  async function handleVerifyOrderPayment(orderId, action) {
+    try {
+      await authedFetch(`/api/admin/orders/${orderId}/verify-payment`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      showToast(
+        action === 'approve'
+          ? 'Payment approved — customer screen updated to Order Confirmed!'
+          : 'Marked as Not Received — customer prompted to contact on WhatsApp.'
+      );
+      await loadOverview();
+    } catch (err) {
+      alert(err?.message || 'Could not update payment status.');
+    }
+  }
+
+  async function handleVerifyPreOrderPayment(bookingId, action) {
+    try {
+      await authedFetch(`/api/admin/preorder-bookings/${bookingId}/verify-payment`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      showToast(
+        action === 'approve'
+          ? 'Advance approved — customer screen updated to Pre-Order Confirmed!'
+          : 'Marked as Not Received — customer prompted to contact on WhatsApp.'
+      );
+      await loadOverview();
+    } catch (err) {
+      alert(err?.message || 'Could not update pre-order payment status.');
     }
   }
 
@@ -468,11 +633,24 @@ export default function AdminPage() {
     `${p.name} ${p.brand} ${p.sku} ${p.category}`.toLowerCase().includes(prodSearch.toLowerCase())
   );
 
-  const filteredOrders = (data?.orders || []).filter((o) =>
-    `${o.orderNumber} ${o.customerName} ${o.phone} ${o.city} ${o.pincode}`
-      .toLowerCase()
-      .includes(orderSearch.toLowerCase())
+  const filteredOrders = (data?.orders || [])
+    .filter((o) => o.status !== 'cancelled')
+    .filter((o) =>
+      `${o.orderNumber} ${o.customerName} ${o.phone} ${o.city} ${o.pincode}`
+        .toLowerCase()
+        .includes(orderSearch.toLowerCase())
+    );
+
+  const activePreOrderBookings = (data?.preorderBookings || []).filter(
+    (b) => b.status !== 'cancelled'
   );
+  const filteredPreOrderBookings = activePreOrderBookings
+    .filter((b) => poOrderStatusFilter === 'all' || b.status === poOrderStatusFilter)
+    .filter((b) =>
+      `${b.bookingNumber} ${b.preorderName} ${b.brand} ${b.customerName} ${b.phone} ${b.city} ${b.pincode} ${b.eta}`
+        .toLowerCase()
+        .includes(poOrderSearch.toLowerCase())
+    );
 
   return (
     <>
@@ -512,6 +690,33 @@ export default function AdminPage() {
         </div>
       </div>
 
+      {(data?.settings?.maintenanceMode || data?.settings?.ordersClosed) && (
+        <div className="container">
+          <div className="admin-maintenance-banner" role="status">
+            <span>
+              <strong>
+                {data?.settings?.maintenanceMode
+                  ? 'Maintenance Mode is ON:'
+                  : 'Orders Are Paused:'}
+              </strong>{' '}
+              {data?.settings?.maintenanceMode
+                ? 'Public visitors see the Under Maintenance page.'
+                : 'Storefront is browsable, but new orders & pre-orders are closed.'}{' '}
+              {data?.settings?.ordersClosed && data?.settings?.maintenanceMode
+                ? 'Orders & pre-orders are blocked server-side.'
+                : ''}
+            </span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => setTab('settings')}
+            >
+              Manage in Store Settings
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="container admin-shell">
         <nav className="admin-nav" aria-label="Admin sections">
           {[
@@ -520,6 +725,7 @@ export default function AdminPage() {
             ['preorders', `Pre-Orders (${data?.preorders?.length || 0})`, CalendarClock],
             ['categories', `Categories (${data?.categories?.length || 0})`, FolderKanban],
             ['orders', `Orders (${data?.orders?.length || 0})`, ShoppingCart],
+            ['preorder-orders', `Pre-Order Orders (${activePreOrderBookings.length})`, ClipboardList],
             ['inquiries', `Inquiries (${data?.stats?.openInquiries || 0})`, MessageSquare],
             ['health', 'Site Health', Activity],
             ['settings', 'Store Settings', Settings],
@@ -786,6 +992,29 @@ export default function AdminPage() {
 
           {data && tab === 'orders' && (
             <div className="stack-md">
+              <div className="panel row-between" style={{ flexWrap: 'wrap', gap: 12, padding: '14px 18px' }}>
+                <div style={{ fontSize: '0.84rem' }}>
+                  <strong style={{ color: data?.trackingProvider?.configured ? '#22C55E' : 'var(--gold-champagne)' }}>
+                    {data?.trackingProvider?.configured
+                      ? `Live Auto-Sync Active: ${data.trackingProvider.label}`
+                      : 'Courier Auto-Sync Ready (no live courier API key connected yet)'}
+                  </strong>
+                  <div className="muted" style={{ fontSize: '0.76rem', marginTop: 2 }}>
+                    {data?.trackingProvider?.configured
+                      ? 'Automatically checks courier scans every 15 min and updates Processing → Picked Up → In Transit → Delivered.'
+                      : 'Paste a Tracking ID below to mark Processing & save the courier link. Add Shiprocket, Delhivery, or AfterShip API key to auto-pull live scans.'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={trackingSyncBusy}
+                  onClick={handleSyncAllTracking}
+                >
+                  <RefreshCw size={14} /> {trackingSyncBusy ? 'Syncing...' : 'Sync Tracking Now'}
+                </button>
+              </div>
+
               <div className="row-between" style={{ flexWrap: 'wrap' }}>
                 <input
                   type="search"
@@ -831,36 +1060,37 @@ export default function AdminPage() {
                         <div style={{ fontSize: '0.84rem', color: 'var(--ink-secondary)' }}>
                           {(o.items || []).map((i) => `${i.name} × ${i.quantity}`).join(' • ')}
                         </div>
+                        <AdminPaymentProofCard
+                          record={o}
+                          getIdToken={getIdToken}
+                          onVerify={handleVerifyOrderPayment}
+                        />
+
+                        <AdminTrackingBar record={o} onSave={handleSaveOrderTracking} />
+
+                        <ShipmentTracker status={o.status} trackingStage={o.trackingStage} compact />
+
                         <div className="row-gap" style={{ paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
                           <select
                             className="select"
                             style={{ width: 'auto' }}
-                            value={o.status}
+                            value={o.status === 'shipped' ? 'in_transit' : o.status}
                             onChange={(e) =>
                               handleOrderStatus(o.id, e.target.value, o.trackingCode || '')
                             }
                           >
-                            {Object.entries(ORDER_STATUS_META).map(([k, v]) => (
-                              <option key={k} value={k}>
-                                {v.label}
-                              </option>
-                            ))}
+                            {Object.entries(ORDER_STATUS_META)
+                              .filter(([k]) => k !== 'cancelled' && k !== 'shipped')
+                              .map(([k, v]) => (
+                                <option key={k} value={k}>
+                                  {v.label}
+                                </option>
+                              ))}
                           </select>
-                          <input
-                            className="input mono"
-                            style={{ maxWidth: 220 }}
-                            defaultValue={o.trackingCode || ''}
-                            placeholder="AWB / Courier code"
-                            onBlur={(e) => {
-                              if (e.target.value !== (o.trackingCode || '')) {
-                                handleOrderStatus(o.id, o.status, e.target.value);
-                              }
-                            }}
-                          />
                           <a
                             href={buildWhatsAppUrl(
                               o.phone,
-                              `Hi ${o.customerName}, update on your Orvexa Collectibles order ${o.orderNumber}: Status is *${meta.label}*${o.trackingCode ? `, Tracking: ${o.trackingCode}` : ''}.`
+                              `Hi ${o.customerName}, update on your Orvexa Collectibles order ${o.orderNumber}: Status is *${meta.label}*${o.trackingCode ? `, Tracking ID: ${o.trackingCode}` : ''}${o.trackingUrl ? ` (${o.trackingUrl})` : ''}.`
                             )}
                             target="_blank"
                             rel="noopener noreferrer"
@@ -868,6 +1098,217 @@ export default function AdminPage() {
                           >
                             <MessageCircle size={14} /> WhatsApp
                           </a>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{
+                              marginLeft: 'auto',
+                              borderColor: 'rgba(239, 68, 68, 0.45)',
+                              color: '#fca5a5',
+                            }}
+                            onClick={() => handleCancelOrder(o)}
+                          >
+                            <XCircle size={14} /> Cancel Order
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {data && tab === 'preorder-orders' && (
+            <div className="stack-md">
+              <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', marginBottom: 4 }}>
+                <div className="kpi-card" style={{ padding: 16 }}>
+                  <div className="kpi-label">Active Pre-Order Orders</div>
+                  <div className="kpi-value" style={{ fontSize: '1.5rem' }}>
+                    {activePreOrderBookings.length}
+                  </div>
+                </div>
+                <div className="kpi-card" style={{ padding: 16 }}>
+                  <div className="kpi-label">Total Advance Amount</div>
+                  <div className="kpi-value" style={{ fontSize: '1.5rem', color: 'var(--gold-bright)' }}>
+                    {formatINR(
+                      activePreOrderBookings.reduce((sum, b) => sum + Number(b.advanceTotal || 0), 0)
+                    )}
+                  </div>
+                </div>
+                <div className="kpi-card" style={{ padding: 16 }}>
+                  <div className="kpi-label">Balance on Arrival</div>
+                  <div className="kpi-value" style={{ fontSize: '1.5rem', color: 'var(--gold-champagne)' }}>
+                    {formatINR(
+                      activePreOrderBookings.reduce((sum, b) => sum + Number(b.balanceTotal || 0), 0)
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+                <div className="row-gap" style={{ flex: 1, minWidth: 260 }}>
+                  <input
+                    type="search"
+                    className="input"
+                    style={{ maxWidth: 340 }}
+                    placeholder="Search by Booking ID, car, name, phone, PIN..."
+                    value={poOrderSearch}
+                    onChange={(e) => setPoOrderSearch(e.target.value)}
+                  />
+                  <select
+                    className="select"
+                    style={{ width: 'auto' }}
+                    value={poOrderStatusFilter}
+                    onChange={(e) => setPoOrderStatusFilter(e.target.value)}
+                  >
+                    <option value="all">All Statuses</option>
+                    {Object.entries(PREORDER_BOOKING_STATUS_META)
+                      .filter(([k]) => k !== 'cancelled' && k !== 'dispatched')
+                      .map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v.label}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="row-gap">
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    disabled={trackingSyncBusy}
+                    onClick={handleSyncAllTracking}
+                  >
+                    <RefreshCw size={14} /> {trackingSyncBusy ? 'Syncing...' : 'Sync Tracking'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setTab('preorders')}
+                  >
+                    <CalendarClock size={14} /> Manage Listings
+                  </button>
+                </div>
+              </div>
+
+              {filteredPreOrderBookings.length === 0 ? (
+                <div className="panel muted" style={{ textAlign: 'center', padding: 42 }}>
+                  {activePreOrderBookings.length === 0
+                    ? 'No customer pre-order orders yet. Orders placed on your posted pre-orders will appear here automatically.'
+                    : 'No pre-order orders match your search or status filter.'}
+                </div>
+              ) : (
+                <div className="stack-md">
+                  {filteredPreOrderBookings.map((b) => {
+                    const meta =
+                      PREORDER_BOOKING_STATUS_META[b.status] ||
+                      PREORDER_BOOKING_STATUS_META.advance_pending;
+                    return (
+                      <div key={b.id} className="panel stack-sm">
+                        <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                          <div>
+                            <span className="mono" style={{ fontWeight: 700, color: 'var(--gold-bright)' }}>
+                              {b.bookingNumber}
+                            </span>{' '}
+                            <span className="muted" style={{ fontSize: '0.82rem' }}>
+                              · {formatDate(b.createdAt)} · ETA:{' '}
+                              <strong style={{ color: 'var(--gold-champagne)' }}>{b.eta}</strong>
+                            </span>
+                          </div>
+                          <span className="status-pill" style={{ color: meta.color }}>
+                            {meta.label}
+                          </span>
+                        </div>
+                        <div className="row-between" style={{ flexWrap: 'wrap', fontSize: '0.9rem' }}>
+                          <div>
+                            <strong>{b.customerName}</strong> ({b.phone})
+                            <div className="muted" style={{ fontSize: '0.82rem' }}>
+                              {b.addressLine}, {b.city}, {b.state} - {b.pincode}
+                            </div>
+                          </div>
+                          <div style={{ textAlign: 'right' }}>
+                            <div className="mono" style={{ fontWeight: 700, color: 'var(--gold-champagne)' }}>
+                              Advance: {formatINR(b.advanceTotal)}
+                            </div>
+                            <div className="mono muted" style={{ fontSize: '0.8rem' }}>
+                              Balance: {formatINR(b.balanceTotal)} · Total: {formatINR(b.totalPrice)}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="row-gap" style={{ fontSize: '0.86rem', color: 'var(--ink-secondary)' }}>
+                          {b.image && (
+                            <img
+                              src={b.image}
+                              alt=""
+                              style={{
+                                width: 44,
+                                height: 33,
+                                objectFit: 'contain',
+                                background: '#09090b',
+                                borderRadius: 4,
+                              }}
+                            />
+                          )}
+                          <span>
+                            <strong style={{ color: 'var(--ink-primary)' }}>{b.preorderName}</strong>{' '}
+                            {b.brand ? `· ${b.brand}` : ''} × {b.quantity}
+                          </span>
+                        </div>
+                        <AdminPaymentProofCard
+                          record={b}
+                          getIdToken={getIdToken}
+                          onVerify={handleVerifyPreOrderPayment}
+                        />
+
+                        <AdminTrackingBar record={b} onSave={handleSavePreOrderTracking} />
+
+                        <ShipmentTracker status={b.status} trackingStage={b.trackingStage} compact />
+
+                        <div
+                          className="row-gap"
+                          style={{ paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.06)' }}
+                        >
+                          <select
+                            className="select"
+                            style={{ width: 'auto' }}
+                            value={b.status === 'dispatched' ? 'in_transit' : b.status}
+                            onChange={(e) =>
+                              handlePreOrderBookingStatus(b.id, e.target.value, b.trackingCode || '')
+                            }
+                          >
+                            {Object.entries(PREORDER_BOOKING_STATUS_META)
+                              .filter(([k]) => k !== 'cancelled' && k !== 'dispatched')
+                              .map(([k, v]) => (
+                                <option key={k} value={k}>
+                                  {v.label}
+                                </option>
+                              ))}
+                          </select>
+                          <a
+                            href={buildWhatsAppUrl(
+                              b.phone,
+                              b.status === 'arrived'
+                                ? `Hi ${b.customerName}, great news! Your pre-order *${b.preorderName}* (${b.bookingNumber}) has arrived at Orvexa Collectibles. Please pay the remaining balance of *${formatINR(b.balanceTotal)}* so we can dispatch it right away.`
+                                : `Hi ${b.customerName}, update on your Orvexa Collectibles pre-order ${b.bookingNumber} (${b.preorderName}): Status is *${meta.label}*. ETA: ${b.eta}.${b.trackingCode ? ` Tracking ID: ${b.trackingCode}` : ''} Advance: ${formatINR(b.advanceTotal)}, Balance on arrival: ${formatINR(b.balanceTotal)}.`
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-whatsapp btn-sm"
+                          >
+                            <MessageCircle size={14} /> WhatsApp
+                          </a>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{
+                              marginLeft: 'auto',
+                              borderColor: 'rgba(239, 68, 68, 0.45)',
+                              color: '#fca5a5',
+                            }}
+                            onClick={() => handleCancelPreOrderBooking(b)}
+                          >
+                            <XCircle size={14} /> Cancel Booking
+                          </button>
                         </div>
                       </div>
                     );
@@ -879,209 +1320,116 @@ export default function AdminPage() {
 
           {data && tab === 'preorders' && (
             <div className="stack-md">
-              <div className="row-between" style={{ flexWrap: 'wrap' }}>
+              <div className="row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+                <div>
+                  <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.25rem' }}>
+                    Pre-Order Listings ({data.preorders?.length || 0})
+                  </h2>
+                  <p className="muted" style={{ fontSize: '0.82rem', marginTop: 2 }}>
+                    Post upcoming die-cast models with ETA, advance amount, balance on arrival, and available slots.
+                  </p>
+                </div>
                 <div className="row-gap">
                   <button
                     type="button"
-                    className={`btn btn-sm ${poSubTab === 'listings' ? 'btn-primary' : 'btn-outline'}`}
-                    onClick={() => setPoSubTab('listings')}
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setTab('preorder-orders')}
                   >
-                    Listings ({data.preorders?.length || 0})
+                    <ClipboardList size={14} /> View Pre-Order Orders ({activePreOrderBookings.length})
                   </button>
                   <button
                     type="button"
-                    className={`btn btn-sm ${poSubTab === 'bookings' ? 'btn-primary' : 'btn-outline'}`}
-                    onClick={() => setPoSubTab('bookings')}
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setPreorderModal({ ...EMPTY_PREORDER })}
                   >
-                    Reservations ({data.preorderBookings?.length || 0})
+                    <Plus size={15} /> Post New Pre-Order
                   </button>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => setPreorderModal({ ...EMPTY_PREORDER })}
-                >
-                  <Plus size={15} /> Post New Pre-Order
-                </button>
               </div>
 
-              {poSubTab === 'listings' && (
-                (data.preorders || []).length === 0 ? (
-                  <div className="panel muted" style={{ textAlign: 'center', padding: 42 }}>
-                    No pre-orders posted yet. Click <strong>Post New Pre-Order</strong> to add an
-                    upcoming car with ETA, advance payment, and balance on arrival.
-                  </div>
-                ) : (
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Model</th>
-                          <th>ETA</th>
-                          <th>Advance / Balance</th>
-                          <th>Total</th>
-                          <th>Slots</th>
-                          <th>Status</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.preorders.map((po) => {
-                          const st =
-                            PREORDER_LISTING_STATUS_META[po.status] ||
-                            PREORDER_LISTING_STATUS_META.open;
-                          return (
-                            <tr key={po.id}>
-                              <td>
-                                <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
-                                  <img
-                                    src={po.images?.[0] || '/images/hero-diecast.jpg'}
-                                    alt=""
-                                    style={{ width: 52, height: 39, objectFit: 'contain', background: '#09090b', borderRadius: 4 }}
-                                  />
-                                  <div>
-                                    <div style={{ fontWeight: 600 }}>{po.name}</div>
-                                    <div className="muted" style={{ fontSize: '0.75rem' }}>
-                                      {po.brand} · {po.scale}
-                                    </div>
+              {(data.preorders || []).length === 0 ? (
+                <div className="panel muted" style={{ textAlign: 'center', padding: 42 }}>
+                  No pre-orders posted yet. Click <strong>Post New Pre-Order</strong> to add an
+                  upcoming car with ETA, advance payment, and balance on arrival.
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Model</th>
+                        <th>ETA</th>
+                        <th>Advance / Balance</th>
+                        <th>Total</th>
+                        <th>Slots</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.preorders.map((po) => {
+                        const st =
+                          PREORDER_LISTING_STATUS_META[po.status] ||
+                          PREORDER_LISTING_STATUS_META.open;
+                        return (
+                          <tr key={po.id}>
+                            <td>
+                              <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                                <img
+                                  src={po.images?.[0] || '/images/hero-diecast.jpg'}
+                                  alt=""
+                                  style={{ width: 52, height: 39, objectFit: 'contain', background: '#09090b', borderRadius: 4 }}
+                                />
+                                <div>
+                                  <div style={{ fontWeight: 600 }}>{po.name}</div>
+                                  <div className="muted" style={{ fontSize: '0.75rem' }}>
+                                    {po.brand} · {po.scale}
                                   </div>
                                 </div>
-                              </td>
-                              <td style={{ color: 'var(--gold-champagne)', fontWeight: 500 }}>
-                                {po.eta}
-                              </td>
-                              <td className="mono" style={{ fontSize: '0.8rem' }}>
-                                <span style={{ color: 'var(--gold-bright)' }}>{formatINR(po.advanceInr)}</span>
-                                <span className="muted"> / {formatINR(po.balanceInr)}</span>
-                              </td>
-                              <td className="mono">{formatINR(po.totalPriceInr)}</td>
-                              <td className="mono">{po.slots}</td>
-                              <td>
-                                <span className="status-pill" style={{ color: st.color }}>
-                                  {st.label}
-                                </span>
-                              </td>
-                              <td>
-                                <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
-                                  <button
-                                    type="button"
-                                    className="icon-btn"
-                                    style={{ width: 32, height: 32 }}
-                                    onClick={() => setPreorderModal({ ...EMPTY_PREORDER, ...po })}
-                                    title="Edit Pre-Order"
-                                  >
-                                    <Pencil size={14} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="icon-btn"
-                                    style={{ width: 32, height: 32 }}
-                                    onClick={() => handleDeletePreOrder(po.id, po.name)}
-                                    title="Delete Pre-Order"
-                                  >
-                                    <Trash2 size={14} color="#f87171" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )
-              )}
-
-              {poSubTab === 'bookings' && (
-                (data.preorderBookings || []).length === 0 ? (
-                  <div className="panel muted" style={{ textAlign: 'center', padding: 42 }}>
-                    No customer pre-order reservations yet.
-                  </div>
-                ) : (
-                  <div className="stack-md">
-                    {data.preorderBookings.map((b) => {
-                      const meta =
-                        PREORDER_BOOKING_STATUS_META[b.status] ||
-                        PREORDER_BOOKING_STATUS_META.advance_pending;
-                      return (
-                        <div key={b.id} className="panel stack-sm">
-                          <div className="row-between" style={{ flexWrap: 'wrap' }}>
-                            <div>
-                              <span className="mono" style={{ fontWeight: 700, color: 'var(--gold-bright)' }}>
-                                {b.bookingNumber}
-                              </span>{' '}
-                              <span className="muted" style={{ fontSize: '0.82rem' }}>
-                                · {formatDate(b.createdAt)} · ETA: <strong style={{ color: 'var(--gold-champagne)' }}>{b.eta}</strong>
+                              </div>
+                            </td>
+                            <td style={{ color: 'var(--gold-champagne)', fontWeight: 500 }}>
+                              {po.eta}
+                            </td>
+                            <td className="mono" style={{ fontSize: '0.8rem' }}>
+                              <span style={{ color: 'var(--gold-bright)' }}>{formatINR(po.advanceInr)}</span>
+                              <span className="muted"> / {formatINR(po.balanceInr)}</span>
+                            </td>
+                            <td className="mono">{formatINR(po.totalPriceInr)}</td>
+                            <td className="mono">{po.slots}</td>
+                            <td>
+                              <span className="status-pill" style={{ color: st.color }}>
+                                {st.label}
                               </span>
-                            </div>
-                            <span className="status-pill" style={{ color: meta.color }}>
-                              {meta.label}
-                            </span>
-                          </div>
-                          <div className="row-between" style={{ flexWrap: 'wrap', fontSize: '0.9rem' }}>
-                            <div>
-                              <strong>{b.customerName}</strong> ({b.phone})
-                              <div className="muted" style={{ fontSize: '0.82rem' }}>
-                                {b.addressLine}, {b.city}, {b.state} - {b.pincode}
+                            </td>
+                            <td>
+                              <div className="row-gap" style={{ flexWrap: 'nowrap' }}>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  style={{ width: 32, height: 32 }}
+                                  onClick={() => setPreorderModal({ ...EMPTY_PREORDER, ...po })}
+                                  title="Edit Pre-Order"
+                                >
+                                  <Pencil size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  style={{ width: 32, height: 32 }}
+                                  onClick={() => handleDeletePreOrder(po.id, po.name)}
+                                  title="Delete Pre-Order"
+                                >
+                                  <Trash2 size={14} color="#f87171" />
+                                </button>
                               </div>
-                            </div>
-                            <div style={{ textAlign: 'right' }}>
-                              <div className="mono" style={{ fontWeight: 700, color: 'var(--gold-champagne)' }}>
-                                Advance: {formatINR(b.advanceTotal)}
-                              </div>
-                              <div className="mono muted" style={{ fontSize: '0.8rem' }}>
-                                Balance: {formatINR(b.balanceTotal)} · Total: {formatINR(b.totalPrice)}
-                              </div>
-                            </div>
-                          </div>
-                          <div style={{ fontSize: '0.84rem', color: 'var(--ink-secondary)' }}>
-                            {b.preorderName} × {b.quantity}
-                          </div>
-                          <div className="row-gap" style={{ paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-                            <select
-                              className="select"
-                              style={{ width: 'auto' }}
-                              value={b.status}
-                              onChange={(e) =>
-                                handlePreOrderBookingStatus(b.id, e.target.value, b.trackingCode || '')
-                              }
-                            >
-                              {Object.entries(PREORDER_BOOKING_STATUS_META).map(([k, v]) => (
-                                <option key={k} value={k}>
-                                  {v.label}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              className="input mono"
-                              style={{ maxWidth: 220 }}
-                              defaultValue={b.trackingCode || ''}
-                              placeholder="AWB / Courier code"
-                              onBlur={(e) => {
-                                if (e.target.value !== (b.trackingCode || '')) {
-                                  handlePreOrderBookingStatus(b.id, b.status, e.target.value);
-                                }
-                              }}
-                            />
-                            <a
-                              href={buildWhatsAppUrl(
-                                b.phone,
-                                b.status === 'arrived'
-                                  ? `Hi ${b.customerName}, great news! Your pre-order *${b.preorderName}* (${b.bookingNumber}) has arrived at Orvexa Collectibles. Please pay the remaining balance of *${formatINR(b.balanceTotal)}* so we can dispatch it right away.`
-                                  : `Hi ${b.customerName}, update on your Orvexa Collectibles pre-order ${b.bookingNumber} (${b.preorderName}): Status is *${meta.label}*. ETA: ${b.eta}. Advance: ${formatINR(b.advanceTotal)}, Balance on arrival: ${formatINR(b.balanceTotal)}.`
-                              )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn-whatsapp btn-sm"
-                            >
-                              <MessageCircle size={14} /> WhatsApp
-                            </a>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           )}
@@ -1432,6 +1780,36 @@ export default function AdminPage() {
                 </div>
               </div>
 
+              <div className="field">
+                <label>Official UPI QR Code (shown at Checkout &amp; Pre-Order confirmation)</label>
+                <div className="row-gap">
+                  {[
+                    ['/images/upi-qr-9054916996.jpg', '9054916996@fam (Monika)'],
+                    ['/images/upi-qr-9328376120.jpg', '9328376120@fam'],
+                  ].map(([src, label]) => {
+                    const selected = (settingsForm.upiQrImage || '/images/upi-qr-9054916996.jpg') === src;
+                    return (
+                      <button
+                        key={src}
+                        type="button"
+                        onClick={() => setSettingsForm({ ...settingsForm, upiQrImage: src })}
+                        className={`payment-option ${selected ? 'selected' : ''}`}
+                        style={{ padding: 10, gap: 10, alignItems: 'center' }}
+                      >
+                        <img
+                          src={src}
+                          alt={label}
+                          style={{ width: 52, height: 52, objectFit: 'contain', borderRadius: 6, background: '#141310' }}
+                        />
+                        <span className="mono" style={{ fontSize: '0.8rem', color: selected ? 'var(--gold-bright)' : 'var(--ink-secondary)' }}>
+                          {label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="form-grid-3">
                 <div className="field">
                   <label>Flat Shipping (₹)</label>
@@ -1451,7 +1829,7 @@ export default function AdminPage() {
                     className="input mono"
                     type="number"
                     min="0"
-                    value={settingsForm.freeShippingThreshold ?? 1999}
+                    value={settingsForm.freeShippingThreshold ?? 4999}
                     onChange={(e) =>
                       setSettingsForm({
                         ...settingsForm,
@@ -1495,6 +1873,54 @@ export default function AdminPage() {
                 />
                 Show preview/sample catalogue notice bar at top of storefront
               </label>
+
+              <div
+                style={{
+                  borderTop: '1px solid rgba(212, 175, 55, 0.2)',
+                  paddingTop: 18,
+                  marginTop: 4,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ fontFamily: 'var(--font-display)', fontSize: '1rem', color: 'var(--gold-champagne)' }}>
+                  Maintenance &amp; Order Controls
+                </div>
+                <label className="filter-option">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settingsForm.maintenanceMode)}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, maintenanceMode: e.target.checked })
+                    }
+                  />
+                  Enable Maintenance Mode (show &ldquo;Under Maintenance&rdquo; page to visitors; /admin &amp; /track-order stay open)
+                </label>
+                <label className="filter-option">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settingsForm.ordersClosed)}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, ordersClosed: e.target.checked })
+                    }
+                  />
+                  Close new orders &amp; pre-orders (blocks checkout and reservations server-side)
+                </label>
+                <div className="field">
+                  <label>Maintenance Message</label>
+                  <textarea
+                    className="textarea"
+                    rows={3}
+                    maxLength={400}
+                    value={settingsForm.maintenanceMessage || ''}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, maintenanceMessage: e.target.value })
+                    }
+                    placeholder="We're updating our showroom and curating new die-cast arrivals. Orders and pre-orders are temporarily paused and will reopen shortly."
+                  />
+                </div>
+              </div>
 
               <div>
                 <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -1624,7 +2050,7 @@ export default function AdminPage() {
             </div>
 
             <div className="field">
-              <label>Product Images (Upload or paste URL)</label>
+              <label>Product Images (Auto-HD up to 2048px — keeps original if under 700 KB)</label>
               <div className="row-gap">
                 <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
                   <Upload size={14} />
@@ -1897,7 +2323,7 @@ export default function AdminPage() {
             </div>
 
             <div className="field">
-              <label>Pre-Order Images (Upload or paste URL)</label>
+              <label>Pre-Order Images (Auto-HD up to 2048px — keeps original if under 700 KB)</label>
               <div className="row-gap">
                 <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
                   <Upload size={14} />

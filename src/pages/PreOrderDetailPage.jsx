@@ -13,6 +13,8 @@ import {
 import { useStore } from '../context/StoreContext';
 import PageMeta from '../components/PageMeta';
 import FormattedText from '../components/FormattedText';
+import UpiPaymentPanel from '../components/UpiPaymentPanel';
+import { triggerCarLaunchCelebration } from '../lib/carSound';
 import {
   buildWhatsAppUrl,
   formatINR,
@@ -29,9 +31,9 @@ const INDIAN_STATES = [
 
 export default function PreOrderDetailPage() {
   const { slug } = useParams();
-  const { settings } = useStore();
+  const { settings, preorders } = useStore();
 
-  const [preorder, setPreorder] = useState(null);
+  const [fetchedPreorder, setFetchedPreorder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [imgIndex, setImgIndex] = useState(0);
   const [qty, setQty] = useState(1);
@@ -52,17 +54,17 @@ export default function PreOrderDetailPage() {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetch(`/api/preorders/${encodeURIComponent(slug)}`)
+    fetch(`/api/preorders/${encodeURIComponent(slug)}`, { cache: 'no-store' })
       .then(async (r) => {
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j.error || 'Pre-order not found.');
         return j;
       })
       .then((d) => {
-        if (active) setPreorder(d.preorder);
+        if (active) setFetchedPreorder(d.preorder);
       })
       .catch(() => {
-        if (active) setPreorder(null);
+        if (active) setFetchedPreorder(null);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -71,6 +73,15 @@ export default function PreOrderDetailPage() {
       active = false;
     };
   }, [slug]);
+
+  const preorder =
+    preorders.find((p) => p.slug === slug || p.id === slug) || fetchedPreorder;
+
+  useEffect(() => {
+    if (!preorder) return;
+    const slots = Number(preorder.slots || 0);
+    if (slots > 0 && qty > slots) setQty(slots);
+  }, [preorder, qty]);
 
   if (loading) {
     return (
@@ -132,7 +143,8 @@ export default function PreOrderDetailPage() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Could not reserve pre-order slot.');
       setBooking(json.booking);
-      setPreorder((prev) =>
+      triggerCarLaunchCelebration();
+      setFetchedPreorder((prev) =>
         prev
           ? {
               ...prev,
@@ -151,17 +163,17 @@ export default function PreOrderDetailPage() {
   if (booking) {
     const waConfirmUrl = buildWhatsAppUrl(
       settings.whatsappNumber,
-      `Hi ${settings.brandName}, I reserved Pre-Order *${booking.bookingNumber}*.\n• Model: ${booking.preorderName}\n• Qty: ${booking.quantity}\n• ETA: ${booking.eta}\n• Advance Payable Now: ${formatINR(booking.advanceTotal)}\n• Balance on Arrival: ${formatINR(booking.balanceTotal)}\n• Total Price: ${formatINR(booking.totalPrice)}\n\nShip to: ${booking.customerName}, ${booking.city} - ${booking.pincode}\nSending advance payment confirmation!`
+      `Hi ${settings.brandName}, I booked Pre-Order *${booking.bookingNumber}*.\n• Model: ${booking.preorderName}\n• Qty: ${booking.quantity}\n• ETA: ${booking.eta}\n• Advance Payable Now: ${formatINR(booking.advanceTotal)}\n• Balance on Arrival: ${formatINR(booking.balanceTotal)}\n• Total Price: ${formatINR(booking.totalPrice)}${booking.paymentUtr ? `\n• UPI UTR Ref: ${booking.paymentUtr}` : ''}\n\nShip to: ${booking.customerName}, ${booking.city} - ${booking.pincode}\nSending advance payment confirmation!`
     );
 
     return (
       <>
-        <PageMeta title={`Pre-Order Reserved ${booking.bookingNumber}`} />
+        <PageMeta title={`Pre-Order Booked ${booking.bookingNumber}`} />
         <div className="container section">
-          <div className="panel stack-lg" style={{ maxWidth: 740, margin: '0 auto', padding: 38 }}>
+          <div className="panel stack-lg" style={{ maxWidth: 780, margin: '0 auto', padding: 34 }}>
             <div style={{ textAlign: 'center' }}>
               <CheckCircle2 size={54} color="#22C55E" style={{ margin: '0 auto 14px' }} />
-              <span className="eyebrow">Slot Reserved</span>
+              <span className="eyebrow">Booking Received</span>
               <h1 className="section-title">Pre-Order Request Received!</h1>
               <p className="muted" style={{ marginTop: 10 }}>
                 Booking ID:{' '}
@@ -172,16 +184,34 @@ export default function PreOrderDetailPage() {
             </div>
 
             {settings.upiId && (
-              <div className="alert alert-info">
-                <div>
-                  <strong>Pay Advance to Lock Slot:</strong> Transfer{' '}
-                  <strong>{formatINR(booking.advanceTotal)}</strong> to UPI ID{' '}
-                  <span className="mono" style={{ color: '#fff' }}>{settings.upiId}</span> and send
-                  your screenshot on WhatsApp below. The remaining{' '}
-                  <strong>{formatINR(booking.balanceTotal)}</strong> is payable only when the model
-                  arrives ({booking.eta}).
-                </div>
-              </div>
+              <UpiPaymentPanel
+                upiId={settings.upiId}
+                qrImage={settings.upiQrImage || '/images/upi-qr-9054916996.jpg'}
+                payeeName={settings.brandName}
+                whatsappNumber={settings.whatsappNumber}
+                amount={booking.advanceTotal}
+                orderNumber={booking.bookingNumber}
+                customerPhone={booking.phone}
+                label="Pay Advance via Official QR"
+                subNote={`Transfer ${formatINR(booking.advanceTotal)} now and upload your screenshot below to verify & lock in your pre-order. The remaining ${formatINR(booking.balanceTotal)} is payable on arrival (${booking.eta}).`}
+                existingUtr={booking.paymentUtr || ''}
+                initialPaymentStatus={booking.paymentStatus || 'pending_confirmation'}
+                isPreOrder
+                onStatusChange={(d) =>
+                  setBooking((prev) => {
+                    if (d.paymentStatus === 'paid' && prev?.paymentStatus !== 'paid') {
+                      triggerCarLaunchCelebration();
+                    }
+                    return prev
+                      ? {
+                          ...prev,
+                          ...(d.paymentStatus ? { paymentStatus: d.paymentStatus } : {}),
+                          ...(d.paymentUtr ? { paymentUtr: d.paymentUtr } : {}),
+                        }
+                      : prev;
+                  })
+                }
+              />
             )}
 
             <div
@@ -364,7 +394,7 @@ export default function PreOrderDetailPage() {
 
               <div className="row-between" style={{ fontSize: '0.86rem' }}>
                 <span className={`stock-dot ${isClosed ? 'out' : slots <= 2 ? 'low' : ''}`}>
-                  {isClosed ? 'Pre-order closed / slots full' : `${slots} slot${slots === 1 ? '' : 's'} remaining`}
+                  {isClosed ? 'Out of stock' : slots === 1 ? '1 in stock' : `${slots} pcs in stock`}
                 </span>
                 {!isClosed && (
                   <div className="qty-control">
@@ -402,13 +432,22 @@ export default function PreOrderDetailPage() {
               </a>
             </div>
 
-            {!isClosed && (
+            {!isClosed && (settings.maintenanceMode || settings.ordersClosed) && (
+              <div className="alert alert-info">
+                <span>
+                  {settings.maintenanceMessage ||
+                    'Pre-order reservations are temporarily paused while we update our store.'}
+                </span>
+              </div>
+            )}
+
+            {!isClosed && !settings.maintenanceMode && !settings.ordersClosed && (
               <form onSubmit={handleReserve} className="panel stack-md">
                 <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.15rem' }}>
-                  Reserve Slot Online
+                  Book Yours Online
                 </h2>
                 <p className="muted" style={{ fontSize: '0.82rem', marginTop: -8 }}>
-                  No payment is charged on this page. Reserve your slot now and pay the{' '}
+                  No payment is charged on this page. Book yours now and pay the{' '}
                   <strong style={{ color: 'var(--gold-champagne)' }}>{formatINR(advanceTotal)}</strong>{' '}
                   advance via UPI / WhatsApp to lock it in.
                 </p>
@@ -514,8 +553,8 @@ export default function PreOrderDetailPage() {
                 >
                   <Lock size={16} />
                   {submitting
-                    ? 'Reserving Slot...'
-                    : `Reserve Slot · Advance ${formatINR(advanceTotal)}`}
+                    ? 'Booking...'
+                    : `BOOK YOURS · Advance ${formatINR(advanceTotal)}`}
                 </button>
               </form>
             )}

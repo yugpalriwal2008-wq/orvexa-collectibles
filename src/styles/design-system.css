@@ -815,16 +815,17 @@ img {
 
 .product-name {
   font-family: var(--font-display);
-  font-size: 1rem;
-  font-weight: 600;
-  line-height: 1.32;
+  font-size: 1.18rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
   color: var(--ink-primary);
   margin-bottom: 12px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  min-height: 2.64em;
+  min-height: 2.6em;
 }
 
 .product-price-row {
@@ -964,6 +965,10 @@ img {
   gap: 32px;
   padding: 36px 0 84px;
   align-items: start;
+}
+
+.shop-layout.no-filters {
+  grid-template-columns: 1fr;
 }
 
 .filters-panel {
@@ -1178,9 +1183,9 @@ img {
 
 .pdp-title {
   font-family: var(--font-display);
-  font-size: clamp(1.65rem, 2.8vw, 2.25rem);
+  font-size: clamp(1.9rem, 3.2vw, 2.6rem);
   font-weight: 700;
-  line-height: 1.12;
+  line-height: 1.1;
   letter-spacing: -0.02em;
   margin-top: 8px;
 }
@@ -1786,3 +1791,464 @@ tr:last-child td {
 .stack-lg { display: flex; flex-direction: column; gap: 24px; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .row-gap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* ---------- Maintenance Screen ---------- */
+.maintenance-page {
+  position: relative;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 20px;
+  background: radial-gradient(circle at top center, rgba(212, 175, 55, 0.14), transparent 52%), #050506;
+  overflow: hidden;
+}
+
+.maintenance-glow {
+  position: absolute;
+  width: 520px;
+  height: 520px;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(212, 175, 55, 0.12), transparent 68%);
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -55%);
+  pointer-events: none;
+}
+
+.maintenance-card {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 620px;
+  text-align: center;
+  padding: 48px 36px;
+  background: linear-gradient(180deg, rgba(16, 15, 13, 0.94), rgba(8, 8, 10, 0.96));
+  border: 1px solid rgba(212, 175, 55, 0.3);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.65);
+}
+
+.maintenance-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.38);
+  background: rgba(212, 175, 55, 0.1);
+  color: var(--gold-champagne);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  margin-bottom: 20px;
+}
+
+.maintenance-title {
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 5vw, 3rem);
+  font-weight: 800;
+  line-height: 1.06;
+  letter-spacing: 0.02em;
+  margin-bottom: 18px;
+  color: var(--ink-primary);
+}
+
+.maintenance-copy {
+  color: var(--ink-secondary);
+  font-size: 1rem;
+  line-height: 1.65;
+  max-width: 480px;
+  margin: 0 auto 24px;
+}
+
+.maintenance-status-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(212, 175, 55, 0.25);
+  background: rgba(212, 175, 55, 0.06);
+  color: var(--gold-champagne);
+  font-size: 0.85rem;
+  font-weight: 500;
+  margin-bottom: 28px;
+}
+
+.maintenance-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #d4af37;
+  box-shadow: 0 0 12px rgba(212, 175, 55, 0.8);
+}
+
+.maintenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 28px;
+}
+
+.maintenance-foot {
+  font-size: 0.84rem;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+  max-width: 460px;
+  margin: 0 auto 14px;
+}
+
+.maintenance-disclaimer {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  line-height: 1.5;
+  border-top: 1px solid rgba(212, 175, 55, 0.12);
+  padding-top: 16px;
+}
+
+.admin-maintenance-banner {
+  margin: 18px auto 0;
+  padding: 13px 18px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  background: rgba(212, 175, 55, 0.12);
+  color: #f3e2a9;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.88rem;
+}
+
+@media (max-width: 600px) {
+  .maintenance-card {
+    padding: 36px 22px;
+  }
+  .maintenance-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* ---------- 4-Stage Shipment Tracker ---------- */
+.shipment-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0;
+  align-items: start;
+  width: 100%;
+  padding: 6px 0 2px;
+}
+
+.shipment-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.shipment-line {
+  position: absolute;
+  top: 15px;
+  right: 50%;
+  width: 100%;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  z-index: 0;
+}
+
+.shipment-line.done {
+  background: linear-gradient(90deg, #b89122, #f3e2a9);
+}
+
+.shipment-dot {
+  position: relative;
+  z-index: 1;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: #0d0d10;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  color: var(--ink-muted);
+  transition: all 200ms var(--ease-auto);
+}
+
+.shipment-step.done .shipment-dot {
+  background: rgba(212, 175, 55, 0.16);
+  border-color: var(--gold-primary);
+  color: var(--gold-champagne);
+}
+
+.shipment-step.current .shipment-dot {
+  background: var(--gold-gradient);
+  border-color: var(--gold-bright);
+  color: #090804;
+  box-shadow: 0 0 18px rgba(212, 175, 55, 0.45);
+}
+
+.shipment-label {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  line-height: 1.25;
+}
+
+.shipment-step.done .shipment-label {
+  color: var(--ink-primary);
+}
+
+.shipment-step.current .shipment-label {
+  color: var(--gold-bright);
+  font-weight: 700;
+}
+
+.shipment-stepper.compact .shipment-dot {
+  width: 24px;
+  height: 24px;
+}
+
+.shipment-stepper.compact .shipment-line {
+  top: 12px;
+}
+
+.shipment-stepper.compact .shipment-label {
+  font-size: 0.68rem;
+}
+
+.track-split-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr;
+  gap: 22px;
+  align-items: center;
+}
+
+.tracking-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(212, 175, 55, 0.04);
+  border: 1px solid rgba(212, 175, 55, 0.18);
+}
+
+@media (max-width: 780px) {
+  .track-split-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+/* ---------- UPI QR Payment Panel ---------- */
+.upi-pay-card {
+  padding: 20px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, rgba(212, 175, 55, 0.08), rgba(10, 10, 12, 0.96));
+  border: 1px solid rgba(212, 175, 55, 0.35);
+}
+
+.upi-pay-grid {
+  display: grid;
+  grid-template-columns: 196px 1fr;
+  gap: 22px;
+  align-items: center;
+}
+
+.upi-qr-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.upi-qr-box {
+  width: 192px;
+  height: 192px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.upi-qr-box img {
+  width: 176px;
+  height: 176px;
+  display: block;
+}
+
+.upi-qr-box-real {
+  width: 198px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #141310;
+  border: 1px solid rgba(212, 175, 55, 0.4);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.upi-qr-box-real img {
+  width: 100%;
+  height: auto;
+  display: block;
+  object-fit: contain;
+}
+
+.upi-id-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: #09090b;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+@media (max-width: 640px) {
+  .upi-pay-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+/* ---------- Automotive Micro-Animations & Car Launch FX ---------- */
+.rpm-sweep-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 120;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, #d4af37 35%, #fff2c2 55%, #b89122 80%, transparent 100%);
+  transform-origin: left center;
+  animation: rpmSweep 720ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes rpmSweep {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(100%) scaleX(0.95);
+    opacity: 0;
+  }
+}
+
+.btn-primary,
+.btn-blue,
+.btn-whatsapp {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-primary::after,
+.btn-blue::after,
+.btn-whatsapp::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 20%, rgba(255, 244, 200, 0.34) 50%, transparent 80%);
+  transform: translateX(-125%);
+  transition: transform 560ms var(--ease-auto);
+  pointer-events: none;
+}
+
+.btn-primary:hover::after,
+.btn-blue:hover::after,
+.btn-whatsapp:hover::after {
+  transform: translateX(125%);
+}
+
+.orvexa-click-ring {
+  position: fixed;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(212, 175, 55, 0.72);
+  pointer-events: none;
+  z-index: 130;
+  animation: exhaustRing 460ms ease-out forwards;
+}
+
+.orvexa-click-ring.primary {
+  border-color: rgba(243, 226, 169, 0.9);
+  box-shadow: 0 0 14px rgba(212, 175, 55, 0.5);
+}
+
+@keyframes exhaustRing {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(3.4);
+    opacity: 0;
+  }
+}
+
+.car-launch-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.car-launch-item {
+  position: fixed;
+  bottom: -70px;
+  opacity: 0;
+  will-change: transform, opacity;
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.55));
+  animation-name: carFloatUpVanish;
+  animation-timing-function: cubic-bezier(0.16, 0.84, 0.44, 1);
+  animation-fill-mode: forwards;
+}
+
+@keyframes carFloatUpVanish {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(var(--car-tilt, 0deg)) scale(0.85);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  72% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(var(--car-drift, 0px), -114vh, 0) rotate(calc(var(--car-tilt, 0deg) * -1)) scale(1.08);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rpm-sweep-bar,
+  .orvexa-click-ring,
+  .btn-primary::after,
+  .btn-blue::after,
+  .btn-whatsapp::after {
+    display: none;
+  }
+  .car-launch-item {
+    animation-duration: 1.5s !important;
+  }
+}

@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { CheckCircle2, MessageCircle, PackageSearch } from 'lucide-react';
+import { CheckCircle2, Clock, AlertTriangle, MessageCircle, PackageSearch } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import PageMeta from '../components/PageMeta';
+import UpiPaymentPanel from '../components/UpiPaymentPanel';
+import { triggerCarLaunchCelebration } from '../lib/carSound';
 import { buildWhatsAppUrl, formatINR } from '../lib/format';
 
 export default function OrderConfirmationPage() {
@@ -10,6 +12,21 @@ export default function OrderConfirmationPage() {
   const { state } = useLocation();
   const { settings } = useStore();
   const order = state?.order;
+  const [submittedUtr, setSubmittedUtr] = useState(order?.paymentUtr || '');
+  const [paymentStatus, setPaymentStatus] = useState(order?.paymentStatus || 'pending_confirmation');
+  const launchedRef = useRef(false);
+
+  useEffect(() => {
+    if (!launchedRef.current) {
+      launchedRef.current = true;
+      triggerCarLaunchCelebration();
+    }
+  }, [orderNumber]);
+
+  const isUpi = order?.paymentMethod === 'upi_whatsapp';
+  const isPaid = paymentStatus === 'paid';
+  const isNotReceived = paymentStatus === 'not_received';
+  const isVerifying = paymentStatus === 'verification_pending';
 
   const itemSummary = order?.items
     ? order.items
@@ -19,19 +36,45 @@ export default function OrderConfirmationPage() {
 
   const waUrl = buildWhatsAppUrl(
     settings.whatsappNumber,
-    `Hi ${settings.brandName}, I placed order *${orderNumber}*.\n${itemSummary ? `\nItems:\n${itemSummary}\n` : ''}${order ? `\nTotal: ${formatINR(order.total)}\nShip to: ${order.customerName}, ${order.city} - ${order.pincode}\nPayment: ${order.paymentMethod}` : ''}\n\nPlease confirm my order.`
+    `Hi ${settings.brandName}, I placed order *${orderNumber}*.\n${itemSummary ? `\nItems:\n${itemSummary}\n` : ''}${order ? `\nTotal: ${formatINR(order.total)}\nShip to: ${order.customerName}, ${order.city} - ${order.pincode}\nPayment: ${order.paymentMethod}${submittedUtr ? `\nUPI UTR Ref: ${submittedUtr}` : ''}` : ''}\n\nPlease confirm my order.`
   );
 
   return (
     <>
-      <PageMeta title={`Order Confirmed ${orderNumber}`} />
+      <PageMeta title={`${isPaid ? 'Order Confirmed' : 'Order Received'} ${orderNumber}`} />
 
       <div className="container section">
-        <div className="panel stack-lg" style={{ maxWidth: 740, margin: '0 auto', padding: 38 }}>
+        <div className="panel stack-lg" style={{ maxWidth: 780, margin: '0 auto', padding: 34 }}>
           <div style={{ textAlign: 'center' }}>
-            <CheckCircle2 size={54} color="#22C55E" style={{ margin: '0 auto 14px' }} />
-            <span className="eyebrow">Order Received</span>
-            <h1 className="section-title">Thank You for Your Order!</h1>
+            {isUpi && isNotReceived ? (
+              <AlertTriangle size={54} color="#EF4444" style={{ margin: '0 auto 14px' }} />
+            ) : isUpi && isVerifying ? (
+              <Clock size={54} color="#D4AF37" style={{ margin: '0 auto 14px' }} />
+            ) : (
+              <CheckCircle2 size={54} color="#22C55E" style={{ margin: '0 auto 14px' }} />
+            )}
+            <span className="eyebrow">
+              {isPaid
+                ? 'Payment Verified'
+                : isNotReceived
+                ? 'Payment Pending'
+                : isVerifying
+                ? 'Verifying Payment'
+                : isUpi
+                ? 'Awaiting UPI Payment'
+                : 'Order Received'}
+            </span>
+            <h1 className="section-title">
+              {isPaid
+                ? 'Order Confirmed!'
+                : isNotReceived
+                ? 'Please Contact Us on WhatsApp'
+                : isVerifying
+                ? 'Checking Your Payment...'
+                : isUpi
+                ? 'Complete Payment to Confirm'
+                : 'Thank You for Your Order!'}
+            </h1>
             <p className="muted" style={{ marginTop: 10 }}>
               Your Order ID is{' '}
               <strong className="mono" style={{ color: 'var(--accent-orange)' }}>
@@ -43,15 +86,29 @@ export default function OrderConfirmationPage() {
 
           {order && (
             <>
-              {order.paymentMethod === 'upi_whatsapp' && settings.upiId && (
-                <div className="alert alert-info">
-                  <div>
-                    <strong>Complete UPI Payment:</strong> Send{' '}
-                    <strong>{formatINR(order.total)}</strong> to UPI ID{' '}
-                    <span className="mono" style={{ color: '#fff' }}>{settings.upiId}</span>{' '}
-                    and tap WhatsApp below with your screenshot for immediate dispatch confirmation.
-                  </div>
-                </div>
+              {isUpi && settings.upiId && (
+                <UpiPaymentPanel
+                  upiId={settings.upiId}
+                  qrImage={settings.upiQrImage || '/images/upi-qr-9054916996.jpg'}
+                  payeeName={settings.brandName}
+                  whatsappNumber={settings.whatsappNumber}
+                  amount={order.total}
+                  orderNumber={order.orderNumber || orderNumber}
+                  customerPhone={order.phone}
+                  label="Pay via Official QR"
+                  subNote="Scan the QR or open your UPI app, then upload your payment screenshot below so we can verify & confirm your order right away."
+                  existingUtr={submittedUtr}
+                  initialPaymentStatus={paymentStatus}
+                  onStatusChange={(d) => {
+                    if (d.paymentStatus) {
+                      if (d.paymentStatus === 'paid' && paymentStatus !== 'paid') {
+                        triggerCarLaunchCelebration();
+                      }
+                      setPaymentStatus(d.paymentStatus);
+                    }
+                    if (d.paymentUtr) setSubmittedUtr(d.paymentUtr);
+                  }}
+                />
               )}
 
               <div

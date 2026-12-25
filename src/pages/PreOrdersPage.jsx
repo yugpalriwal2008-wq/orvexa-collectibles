@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CalendarClock, Search, MessageCircle, ShieldCheck, PackageCheck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import PreOrderCard from '../components/PreOrderCard';
@@ -6,34 +6,9 @@ import PageMeta from '../components/PageMeta';
 import { buildWhatsAppUrl } from '../lib/format';
 
 export default function PreOrdersPage() {
-  const { settings } = useStore();
-  const [preorders, setPreorders] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { settings, preorders, loading, error } = useStore();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-
-  useEffect(() => {
-    let active = true;
-    fetch('/api/preorders')
-      .then(async (r) => {
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j.error || 'Could not load pre-orders.');
-        return j;
-      })
-      .then((d) => {
-        if (active) setPreorders(Array.isArray(d.preorders) ? d.preorders : []);
-      })
-      .catch((err) => {
-        if (active) setError(err?.message || 'Unable to load pre-orders.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

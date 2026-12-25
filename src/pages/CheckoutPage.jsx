@@ -45,6 +45,26 @@ export default function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  if (settings.maintenanceMode || settings.ordersClosed) {
+    return (
+      <div className="container section">
+        <PageMeta title="Orders Temporarily Closed" />
+        <div className="panel stack-md" style={{ textAlign: 'center', padding: 64 }}>
+          <h1 className="section-title">Orders Temporarily Closed</h1>
+          <p className="muted" style={{ maxWidth: 520, margin: '0 auto' }}>
+            {settings.maintenanceMessage ||
+              'We are temporarily pausing new orders while we update the store. Please check back shortly or message us on WhatsApp.'}
+          </p>
+          <div className="row-gap" style={{ justifyContent: 'center' }}>
+            <Link to="/track-order" className="btn btn-outline">
+              Track Existing Order
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (items.length === 0) {
     return (
       <div className="container section">
