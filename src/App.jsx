@@ -20,20 +20,10 @@ import FaqPage from './pages/FaqPage';
 import AdminPage from './pages/AdminPage';
 
 export default function App() {
-  const { settings, loading } = useStore();
+  const { settings } = useStore();
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
   const isTrackRoute = location.pathname.startsWith('/track-order');
-
-  if (!isAdminRoute && loading) {
-    return (
-      <div className="maintenance-page" aria-busy="true">
-        <div className="muted" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', letterSpacing: '0.18em', textTransform: 'uppercase' }}>
-          ORVEXA COLLECTIBLES
-        </div>
-      </div>
-    );
-  }
 
   if (settings.maintenanceMode && !isAdminRoute && !isTrackRoute) {
     return <MaintenanceScreen />;
