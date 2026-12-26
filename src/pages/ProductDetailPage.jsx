@@ -146,9 +146,7 @@ export default function ProductDetailPage() {
     .slice(0, 4);
 
   function handleBuyNow() {
-    if (addItem(product, qty)) {
-      navigate('/checkout');
-    }
+    addItem(product, qty, () => navigate('/checkout'));
   }
 
   return (

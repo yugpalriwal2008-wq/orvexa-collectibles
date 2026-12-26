@@ -540,6 +540,53 @@ async function requireAdmin(req, res, next) {
   }
 }
 
+async function getOptionalCustomerUid(req) {
+  try {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) return null;
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken) return null;
+    const decoded = await adminAuth.verifyIdToken(idToken, true);
+    if (decoded?.email && decoded.email_verified === false) return null;
+    return decoded?.uid || null;
+  } catch {
+    return null;
+  }
+}
+
+async function requireCustomer(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Please sign in to manage your cart.' });
+    }
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken) {
+      return res.status(401).json({ error: 'Missing bearer token.' });
+    }
+    const decoded = await adminAuth.verifyIdToken(idToken, true);
+    if (decoded.email && !decoded.email_verified) {
+      return res.status(403).json({
+        error: 'Please verify your email address before adding items to your cart.',
+        code: 'EMAIL_NOT_VERIFIED',
+      });
+    }
+    req.customerUser = {
+      uid: decoded.uid,
+      email: (decoded.email || '').trim().toLowerCase(),
+      name: decoded.name || decoded.email || 'Collector',
+    };
+    return next();
+  } catch (err) {
+    const isRevoked = err?.code === 'auth/id-token-revoked' || err?.code === 'auth/user-disabled';
+    return res.status(401).json({
+      error: isRevoked
+        ? 'Your session was revoked. Please sign in again.'
+        : 'Session expired. Please sign in again.',
+    });
+  }
+}
+
 const app = express();
 app.use(
   compression({
@@ -605,6 +652,7 @@ const limitTrack = createRateLimiter({ windowMs: 60_000, max: 30, message: 'Too 
 const limitPaymentStatus = createRateLimiter({ windowMs: 60_000, max: 45, message: 'Too many status checks. Please wait a moment.' });
 const limitUtr = createRateLimiter({ windowMs: 60_000, max: 12, message: 'Too many UTR submissions. Please wait a minute.' });
 const limitProofUpload = createRateLimiter({ windowMs: 60_000, max: 8, message: 'Too many screenshot uploads. Please wait a minute.' });
+const limitCartSync = createRateLimiter({ windowMs: 60_000, max: 40, message: 'Too many cart updates. Please slow down.' });
 const limitPreOrderBook = createRateLimiter({ windowMs: 60_000, max: 10, message: 'Too many booking attempts. Please wait a minute.' });
 const limitInquiries = createRateLimiter({ windowMs: 60_000, max: 8, message: 'Too many enquiries submitted. Please wait a minute.' });
 
@@ -1462,6 +1510,120 @@ app.get('/api/cron/sync-tracking', async (req, res) => {
   }
 });
 
+// ==================== LIVE CART STOCK RESERVATION ====================
+const CART_RESERVATION_TTL_MS = 30 * 60 * 1000;
+
+app.post('/api/cart/sync', limitCartSync, requireCustomer, async (req, res) => {
+  try {
+    const uid = req.customerUser.uid;
+    const productId = String(req.body?.productId || '').trim();
+    const rawQty = Number(req.body?.quantity ?? 0);
+    const desiredQty = Number.isInteger(rawQty) ? Math.max(0, Math.min(25, rawQty)) : NaN;
+
+    if (!productId || Number.isNaN(desiredQty)) {
+      return res.status(400).json({ error: 'Invalid product or quantity.' });
+    }
+
+    const prodRef = db.collection('products').doc(productId);
+    const resRef = db.collection('cartReservations').doc(`${uid}_${productId}`);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + CART_RESERVATION_TTL_MS).toISOString();
+
+    const result = await db.runTransaction(async (tx) => {
+      const [prodSnap, resSnap] = await tx.getAll(prodRef, resRef);
+      if (!prodSnap.exists || prodSnap.data().active === false) {
+        throw new Error('PRODUCT_NOT_FOUND');
+      }
+
+      const prod = prodSnap.data();
+      const currentStock = Math.max(0, Number(prod.stock || 0));
+      const prevReserved = resSnap.exists ? Math.max(0, Number(resSnap.data().quantity || 0)) : 0;
+      const delta = desiredQty - prevReserved;
+
+      if (delta > 0 && currentStock < delta) {
+        const err = new Error(
+          currentStock <= 0
+            ? `"${prod.name}" is currently sold out.`
+            : `Only ${currentStock} more unit(s) left for "${prod.name}".`
+        );
+        err.statusCode = 409;
+        err.available = currentStock;
+        err.prevReserved = prevReserved;
+        throw err;
+      }
+
+      const nextStock = Math.max(0, currentStock - delta);
+      tx.update(prodRef, { stock: nextStock, updatedAt: nowIso });
+
+      if (desiredQty <= 0) {
+        if (resSnap.exists) tx.delete(resRef);
+      } else {
+        tx.set(resRef, {
+          uid,
+          productId,
+          quantity: desiredQty,
+          updatedAt: nowIso,
+          expiresAt,
+        });
+      }
+
+      return {
+        reservedQty: desiredQty,
+        remainingStock: nextStock,
+        productName: prod.name,
+      };
+    });
+
+    scheduleLiveBroadcast('cart-reservation');
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err.message === 'PRODUCT_NOT_FOUND') {
+      return res.status(404).json({ error: 'Product no longer available.' });
+    }
+    if (err.statusCode === 409) {
+      return res.status(409).json({
+        error: err.message,
+        available: err.available ?? 0,
+        prevReserved: err.prevReserved ?? 0,
+      });
+    }
+    console.error('POST /api/cart/sync error:', err);
+    return res.status(500).json({ error: 'Could not update cart reservation.' });
+  }
+});
+
+app.post('/api/cart/release-all', requireCustomer, async (req, res) => {
+  try {
+    const uid = req.customerUser.uid;
+    const snap = await db.collection('cartReservations').where('uid', '==', uid).get();
+    if (snap.empty) {
+      return res.json({ ok: true, released: 0 });
+    }
+
+    const nowIso = new Date().toISOString();
+    await db.runTransaction(async (tx) => {
+      const resDocs = snap.docs;
+      const prodRefs = resDocs.map((d) => db.collection('products').doc(d.data().productId));
+      const prodSnaps = await tx.getAll(...prodRefs);
+      for (let i = 0; i < resDocs.length; i++) {
+        const qty = Math.max(0, Number(resDocs[i].data().quantity || 0));
+        if (qty > 0 && prodSnaps[i].exists) {
+          const cur = Math.max(0, Number(prodSnaps[i].data().stock || 0));
+          tx.update(prodRefs[i], { stock: cur + qty, updatedAt: nowIso });
+        }
+        tx.delete(resDocs[i].ref);
+      }
+    });
+
+    scheduleLiveBroadcast('cart-released');
+    return res.json({ ok: true, released: snap.size });
+  } catch (err) {
+    console.error('POST /api/cart/release-all error:', err);
+    return res.status(500).json({ error: 'Could not release cart reservations.' });
+  }
+});
+
 // Public Real-Time Catalog SSE Stream (instant stock, pre-order & settings sync)
 app.get('/api/catalog/stream', async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1619,12 +1781,18 @@ app.post('/api/orders', limitOrders, async (req, res) => {
       paymentStatus = 'cod_pending';
     }
 
+    const customerUid = await getOptionalCustomerUid(req);
     const orderDocRef = db.collection('orders').doc(orderNumber);
 
     const savedOrder = await db.runTransaction(async (tx) => {
       const entries = Array.from(qtyMap.entries());
       const productRefs = entries.map(([id]) => db.collection('products').doc(id));
-      const productSnaps = await tx.getAll(...productRefs);
+      const resRefs = customerUid
+        ? entries.map(([id]) => db.collection('cartReservations').doc(`${customerUid}_${id}`))
+        : [];
+      const allSnaps = await tx.getAll(...productRefs, ...resRefs);
+      const productSnaps = allSnaps.slice(0, productRefs.length);
+      const resSnaps = customerUid ? allSnaps.slice(productRefs.length) : [];
 
       const lineItems = [];
       let subtotal = 0;
@@ -1636,10 +1804,15 @@ app.post('/api/orders', limitOrders, async (req, res) => {
           throw new Error(`One of the selected items is no longer available.`);
         }
         const prod = snap.data();
-        const available = Number(prod.stock || 0);
-        if (available < quantity) {
+        const available = Math.max(0, Number(prod.stock || 0));
+        const resSnap = resSnaps[i];
+        const reservedByUser =
+          resSnap && resSnap.exists ? Math.max(0, Number(resSnap.data().quantity || 0)) : 0;
+        const effectiveAvailable = available + reservedByUser;
+
+        if (effectiveAvailable < quantity) {
           throw new Error(
-            `Only ${available} unit(s) left in stock for "${prod.name}". Please update your cart.`
+            `Only ${effectiveAvailable} unit(s) left in stock for "${prod.name}". Please update your cart.`
           );
         }
         const unitPrice = Number(prod.priceInr || 0);
@@ -1656,9 +1829,12 @@ app.post('/api/orders', limitOrders, async (req, res) => {
           lineTotal,
         });
         tx.update(productRefs[i], {
-          stock: available - quantity,
+          stock: effectiveAvailable - quantity,
           updatedAt: now,
         });
+        if (resSnap && resSnap.exists) {
+          tx.delete(resRefs[i]);
+        }
       }
 
       const shippingFee =
@@ -1670,6 +1846,7 @@ app.post('/api/orders', limitOrders, async (req, res) => {
 
       const orderData = {
         orderNumber,
+        customerUid: customerUid || null,
         customerName,
         phone,
         email,
@@ -1736,6 +1913,7 @@ app.post('/api/payments/razorpay/create-order', limitRazorpay, async (req, res) 
     const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
     if (!rawItems.length) return res.status(400).json({ error: 'Cart is empty.' });
 
+    const customerUid = await getOptionalCustomerUid(req);
     let subtotal = 0;
     for (const item of rawItems) {
       const id = String(item?.productId || '');
@@ -1745,7 +1923,13 @@ app.post('/api/payments/razorpay/create-order', limitRazorpay, async (req, res) 
       if (!snap.exists || snap.data().active === false) {
         return res.status(400).json({ error: 'Product unavailable.' });
       }
-      if (Number(snap.data().stock || 0) < qty) {
+      let reservedByUser = 0;
+      if (customerUid) {
+        const resSnap = await db.collection('cartReservations').doc(`${customerUid}_${id}`).get();
+        if (resSnap.exists) reservedByUser = Math.max(0, Number(resSnap.data().quantity || 0));
+      }
+      const effectiveAvailable = Math.max(0, Number(snap.data().stock || 0)) + reservedByUser;
+      if (effectiveAvailable < qty) {
         return res.status(400).json({ error: `Insufficient stock for ${snap.data().name}.` });
       }
       subtotal += Number(snap.data().priceInr || 0) * qty;

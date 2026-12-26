@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ShieldCheck, Lock, MessageCircle, Truck, CreditCard } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
+import { useAuth } from '../context/AuthContext';
 import PageMeta from '../components/PageMeta';
 import { formatINR } from '../lib/format';
 
@@ -28,17 +29,28 @@ function loadRazorpayScript() {
 export default function CheckoutPage() {
   const { items, summary, clearCart } = useCart();
   const { settings, payments, refreshCatalog } = useStore();
+  const { user, getIdToken } = useAuth();
   const navigate = useNavigate();
 
   const [form, setForm] = useState({
-    customerName: '',
+    customerName: user?.displayName || '',
     phone: '',
-    email: '',
+    email: user?.email || '',
     addressLine: '',
     city: '',
     state: 'Maharashtra',
     pincode: '',
   });
+
+  useEffect(() => {
+    if (!user) return;
+    setForm((prev) => ({
+      ...prev,
+      customerName: prev.customerName || user.displayName || '',
+      email: prev.email || user.email || '',
+    }));
+  }, [user]);
+
   const [paymentMethod, setPaymentMethod] = useState(
     payments.razorpayEnabled ? 'razorpay' : 'upi_whatsapp'
   );
@@ -85,9 +97,13 @@ export default function CheckoutPage() {
   const finalTotal = summary.subtotal + summary.shippingFee + codFee;
 
   async function finalizeOrder(extra = {}) {
+    const token = await getIdToken?.().catch(() => null);
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
     const res = await fetch('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         ...form,
         paymentMethod,
@@ -98,7 +114,7 @@ export default function CheckoutPage() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Order could not be placed.');
     clearCart();
-    refreshCatalog();
+    refreshCatalog({ fresh: true });
     navigate(`/order-confirmation/${data.order.orderNumber}`, {
       state: { order: data.order },
     });
@@ -113,9 +129,13 @@ export default function CheckoutPage() {
         const loaded = await loadRazorpayScript();
         if (!loaded) throw new Error('Could not load Razorpay checkout. Please try UPI / WhatsApp.');
 
+        const token = await getIdToken?.().catch(() => null);
+        const rzpHeaders = { 'Content-Type': 'application/json' };
+        if (token) rzpHeaders.Authorization = `Bearer ${token}`;
+
         const createRes = await fetch('/api/payments/razorpay/create-order', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: rzpHeaders,
           body: JSON.stringify({
             items: items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
           }),

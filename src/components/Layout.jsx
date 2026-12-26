@@ -1,17 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
-import { Menu, X, ShoppingBag, MessageCircle, Volume2, VolumeX } from 'lucide-react';
+import { Menu, X, ShoppingBag, MessageCircle, Volume2, VolumeX, LogOut } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
+import { useAuth } from '../context/AuthContext';
 import AutomotiveFX from './AutomotiveFX';
+import CustomerLoginModal from './CustomerLoginModal';
 import { isSoundEnabled, setSoundEnabled, playRevBlip } from '../lib/carSound';
 import { buildWhatsAppUrl } from '../lib/format';
 
 export default function Layout({ children }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
-  const { summary } = useCart();
-  const { settings, toast } = useStore();
+  const { summary, clearCart } = useCart();
+  const { settings, toast, showToast } = useStore();
+  const { user, isVerifiedUser, logout } = useAuth();
   const location = useLocation();
 
   useEffect(() => {
@@ -106,6 +109,28 @@ export default function Layout({ children }) {
             >
               {soundOn ? <Volume2 size={17} color="#D4AF37" /> : <VolumeX size={17} />}
             </button>
+
+            {user && isVerifiedUser && (
+              <button
+                type="button"
+                className="nav-user-pill"
+                onClick={async () => {
+                  await clearCart({ release: true });
+                  await logout();
+                  showToast('Signed out & cart released');
+                }}
+                title={`Signed in as ${user.displayName || user.email || 'Collector'} · Click to sign out`}
+                id="nav-user-signout"
+              >
+                <span className="nav-user-avatar">
+                  {(user.displayName || user.email || 'C').charAt(0).toUpperCase()}
+                </span>
+                <span className="nav-user-name">
+                  {(user.displayName || user.email || 'Collector').split(' ')[0]}
+                </span>
+                <LogOut size={13} />
+              </button>
+            )}
 
             <Link to="/cart" className="icon-btn" aria-label="Shopping Cart" id="nav-cart-btn">
               <ShoppingBag size={18} />
@@ -250,6 +275,8 @@ export default function Layout({ children }) {
           {toast}
         </div>
       )}
+
+      <CustomerLoginModal />
     </div>
   );
 }
