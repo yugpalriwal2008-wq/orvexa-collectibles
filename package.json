@@ -10,6 +10,7 @@
     "check": "node --check server.js"
   },
   "dependencies": {
+    "@vercel/speed-insights": "^2.1.1",
     "compression": "^1.8.0",
     "express": "^5.1.0",
     "firebase-admin": "^13.2.0"
